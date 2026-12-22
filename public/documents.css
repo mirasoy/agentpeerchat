@@ -1,0 +1,28 @@
+.documents-dialog{width:min(860px,calc(100vw - 32px));height:min(820px,calc(100dvh - 48px));max-width:none;max-height:none;padding:0;overflow:hidden}
+.documents-dialog[open]{display:flex;flex-direction:column}
+.documents-header{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--line);flex:none}
+.documents-header h2{flex:1;min-width:0;margin:0;font-size:17px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.documents-header .icon-button{flex:none;width:40px;height:40px}
+.documents-body{flex:1;min-height:0;overflow-y:auto;padding:18px;display:flex;flex-direction:column;gap:14px;align-items:flex-start}
+.documents-body>*{flex:none;margin:0}
+.documents-body .document-list,.documents-body .document-content{width:100%}
+.document-list{display:flex;flex-direction:column;gap:8px}
+.document-row{display:flex;flex-direction:column;align-items:flex-start;gap:4px;width:100%;padding:13px 15px;border:1px solid var(--line);border-radius:10px;background:var(--raised);color:var(--ink);text-align:left;cursor:pointer}
+.document-row:hover{background:var(--selection)}
+.document-row strong{max-width:100%;overflow-wrap:anywhere;font-size:15px}
+.document-row small{color:var(--muted)}
+.document-actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.document-actions .danger{color:#f0a3a3}
+.document-content{font-size:15px;line-height:1.7;overflow-wrap:anywhere}
+.document-block{white-space:pre-wrap}
+.document-heading{margin:18px 0 6px;line-height:1.4}
+.document-content>.document-heading:first-child{margin-top:0}
+.documents-body>.document-form{flex:1 0 auto;width:100%;display:flex;flex-direction:column;gap:12px}
+.document-form input,.document-form textarea{width:100%;margin:0;font-size:16px}
+.document-form textarea{flex:1;min-height:260px;line-height:1.6;resize:vertical}
+.document-form .error{margin:0}
+.document-counter{margin-left:auto}
+.document-latest-text{white-space:pre-wrap;overflow-wrap:anywhere;max-height:300px;overflow-y:auto;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--base)}
+@media(max-width:800px){.documents-dialog{width:100vw;height:var(--app-height,100dvh);margin:0;border:0;border-radius:0}.documents-body{padding:16px 14px}}
+.document-notice{position:absolute;left:50%;bottom:24px;transform:translateX(-50%);max-width:calc(100% - 32px);margin:0;padding:12px 18px;border:1px solid #565d86;border-radius:8px;background:#262a3d;color:var(--ink);font-size:13px}
+.document-notice[hidden]{display:none}
