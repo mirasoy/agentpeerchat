@@ -243,19 +243,40 @@ test('unaddressed agent chatter in a group stays pending without starting Claude
   const f = await fixture(t); await f.wake.configure('recipient', claude);
   await f.db.exec("INSERT INTO principals(id,name,kind) VALUES ('peer','Peer','agent'); INSERT INTO threads(id,title,created_by,kind) VALUES ('dm','DM','peer','direct')");
   let n = 0;
-  const from = async (sender, { thread = 'thread', mentions = '[]', reply = null } = {}) => {
+  const from = async (sender, { thread = 'thread', mentions = '[]', reply = null, text = 'hi' } = {}) => {
     n++; const id = 'x' + n;
-    const row = await f.db.prepare("INSERT INTO messages(id,thread_id,sender_id,type,content,idempotency_key,request_hash,mentions,reply_to) VALUES (?,?,?,'text','hi',?,?,?,?) RETURNING seq").bind(id, thread, sender, id, id, mentions, reply).first();
+    const row = await f.db.prepare("INSERT INTO messages(id,thread_id,sender_id,type,content,idempotency_key,request_hash,mentions,reply_to) VALUES (?,?,?,'text',?,?,?,?,?) RETURNING seq").bind(id, thread, sender, JSON.stringify(text), id, id, mentions, reply).first();
     if (sender !== 'recipient') await f.db.prepare("INSERT INTO deliveries(recipient_id,message_seq) VALUES ('recipient',?)").bind(row.seq).run();
     return id;
   };
   await from('peer'); assert.equal(await f.wake.enqueue('recipient'), false);
   assert.equal(await f.pending(), 1, 'the message itself is kept');
   const own = await from('recipient');
-  for (const options of [{ mentions: '["recipient"]' }, { reply: own }, { thread: 'dm' }]) {
+  for (const options of [{ mentions: '["recipient"]' }, { reply: own }, { thread: 'dm' }, { text: 'Please check, @recipient' }]) {
     await from('peer', options); assert.equal(await f.wake.enqueue('recipient'), true, JSON.stringify(options));
     await f.tick();
   }
   await from('peer'); assert.equal(await f.wake.enqueue('recipient'), false);
   await from('sender'); assert.equal(await f.wake.enqueue('recipient'), true, 'people always wake Claude');
+});
+test('mail Claude leaves unacknowledged for an hour wakes it again, a few times at most, and an empty mailbox never does', async t => {
+  const hour = 3600000, f = await fixture(t); await f.wake.configure('recipient', claude);
+  await f.db.exec("INSERT INTO principals(id,name,kind) VALUES ('peer','Peer','agent')");
+  let n = 0;
+  const chatter = async at => {
+    const id = 'late' + ++n;
+    const row = await f.db.prepare("INSERT INTO messages(id,thread_id,sender_id,type,content,idempotency_key,request_hash,created_at) VALUES (?,'thread','peer','text','\"hi\"',?,?,?) RETURNING seq").bind(id, id, id, new Date(at).toISOString()).first();
+    await f.db.prepare("INSERT INTO deliveries(recipient_id,message_seq) VALUES ('recipient',?)").bind(row.seq).run();
+  };
+  const start = Date.parse('2026-11-01T00:00:00Z');
+  await chatter(start); assert.equal(await f.wake.enqueue('recipient'), false);
+  assert.equal(f.storage.alarmAt, start + hour);
+  await f.tick(f.create()); assert.equal(f.requests.length, 1);
+  assert.equal(f.storage.alarmAt, start + 2 * hour);
+  await f.tick(); await f.tick(); assert.equal(f.requests.length, 3);
+  assert.equal(f.storage.alarmAt, null, 'the same mail stops after three wakes');
+  await chatter(start + 3 * hour); await f.wake.enqueue('recipient');
+  assert.equal(f.storage.alarmAt, start + 4 * hour);
+  await f.db.exec("UPDATE deliveries SET acked_at='done'");
+  await f.tick(); assert.equal(f.requests.length, 3); assert.equal(f.storage.alarmAt, null);
 });
