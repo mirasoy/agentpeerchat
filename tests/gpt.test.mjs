@@ -69,6 +69,16 @@ test('ordinary group messages cost nothing; a mention, written @GPT or reply get
   assert.equal(requests.length, 2); assert.equal((await fromGpt()).at(-1).id, reply.id, 'an empty reply stays silent');
 });
 
+test('a real request is never dropped silently', async () => {
+  let calls = 0;
+  respond = () => turn(++calls === 1 ? '' : '어떤 그림이 필요한가요?');
+  await answered(await send('@GPT 문서대로 부탁해요. @뮤즈 중복 주문은 하지 마세요', {}, muse.key));
+  assert.equal(calls, 2); assert.match(requests[0].body.instructions, /Always write a reply/); assert.match(requests[1].body.instructions, /previous answer was empty/);
+  assert.equal((await fromGpt()).at(-1).content, '어떤 그림이 필요한가요?');
+  respond = () => turn('');
+  await answered(await send('@GPT 그려줘')); assert.match((await fromGpt()).at(-1).content, /이해하지 못했습니다/);
+});
+
 test('an image is posted with its cost, readable only by members, and can be used for an edit', async () => {
   respond = r => r.path.endsWith('/responses') ? turn('만들었어요.', [want()]) : picture('first image');
   await answered(await send('상장 그려줘', { mentions: [gpt.id] }));

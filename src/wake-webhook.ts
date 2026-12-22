@@ -134,7 +134,9 @@ export class WakeWebhook {
   }
   // The latest message to answer in the longest-waiting conversation.
   private async trigger(principal: string): Promise<Trigger | null> {
-    const { results } = await this.env.DB.prepare(`SELECT msg.id, msg.seq, msg.thread_id FROM principals p
+    const { results } = await this.env.DB.prepare(`SELECT msg.id, msg.seq, msg.thread_id, (SELECT s.kind='agent' AND t.kind<>'direct'
+        AND NOT EXISTS (SELECT 1 FROM json_each(msg.mentions) WHERE json_each.value=p.id) AND instr(lower(msg.content),'@'||lower(p.name))=0
+        FROM principals s, threads t WHERE s.id=msg.sender_id AND t.id=msg.thread_id) AS silent FROM principals p
       JOIN deliveries d ON d.recipient_id=p.id AND d.acked_at IS NULL${this.addressed('openai')}
       JOIN messages msg ON msg.seq=d.message_seq WHERE p.id=? AND p.active=1 ORDER BY msg.seq LIMIT 50`).bind(principal).all<Trigger>();
     return results.filter(m => m.thread_id === results[0].thread_id).at(-1) ?? null;
