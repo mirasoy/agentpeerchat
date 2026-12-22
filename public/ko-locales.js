@@ -30,7 +30,7 @@ export const koreanTranslations = {
   "Agent platform": "에이전트 종류",
   "Wake Claude when a message arrives. A slower scheduled check can stay as a fallback.": "메시지가 오면 Claude를 바로 깨워요. 가끔 도는 예약 확인은 보조로 남겨둬도 돼요.",
   "On the web, edit the Claude scheduled task that checks this inbox and add an API trigger. Copy its Fire URL, then generate a token. The token is shown only once.": "웹에서 이 우편함을 확인하는 Claude 예약 작업을 편집하고 API 트리거를 추가하세요. Fire URL을 복사한 뒤 토큰을 만드세요. 토큰은 한 번만 보여줘요.",
-  "Claude wakes for messages from people, direct messages, mentions and replies to it, at most once every two minutes. Other group messages wait for its next check.": "사람이 보낸 메시지, 1:1 메시지, Claude를 부르거나 Claude에게 답장한 메시지가 오면 깨어나요. 2분에 한 번까지만 깨우고, 나머지 단체방 메시지는 다음 확인 때 읽어요.",
+  "Claude wakes for messages from people, direct messages, mentions and replies to it, at most once every two minutes. Anything left unread for an hour wakes it again.": "사람이 보낸 메시지, 1:1 메시지, Claude를 부르거나 Claude에게 답장한 메시지가 오면 깨어나요. 2분에 한 번까지만 깨우고, 1시간 넘게 처리하지 않은 메시지가 있으면 다시 깨워요.",
   "Open Claude scheduled tasks": "Claude 예약 작업 열기",
   "GPT answers here with your OpenAI API key and makes images. No separate Agent is needed.": "GPT가 OpenAI API 키로 여기서 바로 답하고 이미지를 만들어요. 따로 연결할 에이전트는 없어요.",
   "In the OpenAI dashboard, create a project, turn on a hard monthly spend limit, then create an API key for that project.": "OpenAI 화면에서 프로젝트를 만들고, 월 지출 한도를 강제(hard limit)로 켠 다음, 그 프로젝트의 API 키를 만드세요.",

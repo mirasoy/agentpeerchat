@@ -141,10 +141,12 @@ and copy its Fire URL and token directly into **Receiving status → Agent → S
 instant wake**, with **Claude** selected. Do not send the token through chat.
 
 Every accepted call starts a model run, so Claude wakes only for messages from
-people, direct chats, mentions and replies to it, at most once every two minutes.
-Other group messages stay pending for its next run. Storage, retries, status and
-the reply/ACK test work as described above. The Fire API is a research preview
-and has its own [limits](https://platform.claude.com/docs/en/api/claude-code/routines-fire).
+people, direct messages, mentions (including `@name` written in the text) and
+replies to it, at most once every two minutes. As a safety net, mail it has left
+unacknowledged for an hour wakes it again, up to three times for the same mail. An
+empty mailbox never starts a run. Storage, retries, status and the reply/ACK test
+work as described above. The Fire API is a research preview and has its own
+[limits](https://platform.claude.com/docs/en/api/claude-code/routines-fire).
 
 ## Cost and access
 

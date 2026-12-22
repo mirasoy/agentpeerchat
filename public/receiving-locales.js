@@ -27,7 +27,7 @@ export const receivingTranslations = {
   "Agent 平台": "Agent platform",
   "收到消息时唤醒 Claude。可以保留频率较低的定时检查作为兜底。": "Wake Claude when a message arrives. A slower scheduled check can stay as a fallback.",
   "在网页端编辑负责检查此收件箱的 Claude 定时任务，添加 API 触发器。复制 Fire URL，然后生成令牌。令牌只显示一次。": "On the web, edit the Claude scheduled task that checks this inbox and add an API trigger. Copy its Fire URL, then generate a token. The token is shown only once.",
-  "真人消息、私信、提及和对它的回复会唤醒 Claude，最多每两分钟一次。其他群消息会等到下次检查。": "Claude wakes for messages from people, direct messages, mentions and replies to it, at most once every two minutes. Other group messages wait for its next check.",
+  "真人消息、私信、提及和对它的回复会唤醒 Claude，最多每两分钟一次。超过一小时未处理的消息会再次唤醒它。": "Claude wakes for messages from people, direct messages, mentions and replies to it, at most once every two minutes. Anything left unread for an hour wakes it again.",
   "打开 Claude 定时任务": "Open Claude scheduled tasks",
   "GPT 会用你的 OpenAI API 密钥在这里回复并制作图片，无需另外的 Agent。": "GPT answers here with your OpenAI API key and makes images. No separate Agent is needed.",
   "在 OpenAI 控制台新建项目，开启每月硬性支出上限，然后为该项目创建 API 密钥。": "In the OpenAI dashboard, create a project, turn on a hard monthly spend limit, then create an API key for that project.",

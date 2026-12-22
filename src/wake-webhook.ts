@@ -20,6 +20,7 @@ export interface WakeWebhookStatus {
 interface RecordState extends Omit<WakeWebhookStatus, 'next_attempt_at'> {
   principal_id: string; fingerprint: string; accepted_seq: number; target_seq: number;
   next_attempt_at: number | null; attempt_id: string | null;
+  overdue?: boolean; overdue_seq?: number; overdue_wakes?: number;
 }
 type Storage = Pick<DurableObjectStorage, 'get' | 'put' | 'setAlarm' | 'deleteAlarm'>;
 const key = 'wake-webhook';
@@ -27,6 +28,8 @@ const configKey = 'wake-webhook-private-config';
 const maxAttempts = 5;
 const delay = (attempt: number) => 30000 * 2 ** Math.max(0, attempt - 1);
 const claudeGap = 120000;
+// Safety net: mail Claude has left unacknowledged this long wakes it again, whoever sent it.
+const overdueAfter = 3600000, maxOverdueWakes = 3;
 const queued = (state: State) => ['queued', 'sending', 'retrying'].includes(state);
 const empty = (state: State, provider: Provider = 'grokbot'): WakeWebhookStatus => ({ provider, state, attempts: 0,
   last_attempt_at: null, last_accepted_at: null, next_attempt_at: null, last_http_status: null });
@@ -124,11 +127,12 @@ export class WakeWebhook {
   }
   // Claude wakes for people, direct chats, mentions and replies to it. Other group
   // traffic stays pending for its next run, so agents chatting cannot burn model runs.
-  // OpenAI answers only direct chats, mentions (also written as @name) and replies to it.
+  // OpenAI answers only direct chats, mentions and replies to it. Agents often write
+  // @name in the text without filling in mentions, so both forms count for either one.
   private addressed(provider: Provider) {
     return provider === 'grokbot' ? '' : ` AND EXISTS (SELECT 1 FROM messages m
       JOIN threads t ON t.id=m.thread_id JOIN principals s ON s.id=m.sender_id
-      WHERE m.seq=d.message_seq AND (t.kind='direct' OR ${provider === 'claude' ? "s.kind<>'agent'" : "m.type='text' AND instr(lower(m.content),'@'||lower(p.name))>0"}
+      WHERE m.seq=d.message_seq AND (t.kind='direct' OR ${provider === 'claude' ? "s.kind<>'agent' OR " : ''}m.type='text' AND instr(lower(m.content),'@'||lower(p.name))>0
         OR EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE json_each.value=p.id)
         OR EXISTS (SELECT 1 FROM messages r WHERE r.id=m.reply_to AND r.sender_id=p.id)))`;
   }
@@ -141,10 +145,35 @@ export class WakeWebhook {
       JOIN messages msg ON msg.seq=d.message_seq WHERE p.id=? AND p.active=1 ORDER BY msg.seq LIMIT 50`).bind(principal).all<Trigger>();
     return results.filter(m => m.thread_id === results[0].thread_id).at(-1) ?? null;
   }
-  private async pending(principal: string, provider: Provider) {
-    return await this.env.DB.prepare(`SELECT p.active, MAX(d.message_seq) AS seq FROM principals p
-      LEFT JOIN deliveries d ON d.recipient_id=p.id AND d.acked_at IS NULL${this.addressed(provider)}
-      WHERE p.id=? AND p.kind='agent' GROUP BY p.id`).bind(principal).first<{ active: number; seq: number | null }>();
+  private async pending(principal: string, provider: Provider, all = false) {
+    return await this.env.DB.prepare(`SELECT p.active, MAX(d.message_seq) AS seq, MIN(o.created_at) AS oldest FROM principals p
+      LEFT JOIN deliveries d ON d.recipient_id=p.id AND d.acked_at IS NULL${all ? '' : this.addressed(provider)}
+      LEFT JOIN messages o ON o.seq=d.message_seq
+      WHERE p.id=? AND p.kind='agent' GROUP BY p.id`).bind(principal).first<{ active: number; seq: number | null; oldest: string | null }>();
+  }
+  // When unacknowledged mail becomes overdue. An empty mailbox never starts a run, and the
+  // same mail is tried a few times only, so a message Claude cannot finish does not repeat forever.
+  private async overdue(record: RecordState): Promise<{ at: number; seq: number } | null> {
+    if (record.provider !== 'claude') return null;
+    const mail = await this.pending(record.principal_id, 'claude', true);
+    if (!mail?.active || mail.seq === null || !mail.oldest) return null;
+    if (mail.seq <= (record.overdue_seq ?? 0) && (record.overdue_wakes ?? 0) >= maxOverdueWakes) return null;
+    return { at: Math.max(Date.parse(mail.oldest), record.last_attempt_at ? Date.parse(record.last_attempt_at) : 0) + overdueAfter, seq: mail.seq };
+  }
+  private async rest(record: RecordState) {
+    await this.storage.put(key, record);
+    const overdue = await this.overdue(record);
+    if (overdue) await this.storage.setAlarm(overdue.at); else await this.storage.deleteAlarm();
+  }
+  private async startOverdue(record: RecordState): Promise<boolean> {
+    try { if (!await this.target(record.principal_id)) return false; } catch { return false; }
+    const overdue = await this.overdue(record);
+    if (!overdue) { await this.storage.deleteAlarm(); return false; }
+    if (overdue.at > this.clock()) { await this.storage.setAlarm(overdue.at); return false; }
+    record.overdue_wakes = overdue.seq > (record.overdue_seq ?? 0) ? 1 : (record.overdue_wakes ?? 0) + 1;
+    record.overdue_seq = overdue.seq; record.overdue = true;
+    record.state = 'queued'; record.attempts = 0; record.next_attempt_at = null;
+    return true;
   }
   private soonest(target: Target, lastAcceptedAt: string | null): number {
     if (target.provider !== 'claude') return this.clock() + (target.provider === 'openai' ? 2000 : 1000);
@@ -164,18 +193,25 @@ export class WakeWebhook {
       const target = await this.target(principal);
       if (!target) return false;
       const pending = await this.pending(principal, target.provider);
-      if (!pending?.active || pending.seq === null) return false;
+      if (!pending?.active || pending.seq === null && target.provider !== 'claude') return false;
       const fingerprint = await hash(JSON.stringify(target));
       let record = await this.storage.get<RecordState>(key);
       if (!record || record.fingerprint !== fingerprint || record.principal_id !== principal) {
         record = { ...empty('ready', target.provider), principal_id: principal, fingerprint, accepted_seq: 0,
           target_seq: 0, next_attempt_at: null, attempt_id: null };
       }
+      if (pending.seq === null) {
+        if (!queued(record.state)) await this.rest(record);
+        return false;
+      }
       if (queued(record.state)) {
         // A newer notification must not reset backoff or the in-flight attempt.
         record.target_seq = Math.max(record.target_seq, pending.seq);
       } else {
-        if (!force && (pending.seq <= record.accepted_seq || record.state === 'failed' && pending.seq <= record.target_seq)) return false;
+        if (!force && (pending.seq <= record.accepted_seq || record.state === 'failed' && pending.seq <= record.target_seq)) {
+          if (target.provider === 'claude') await this.rest(record);
+          return false;
+        }
         record.target_seq = pending.seq; record.attempts = 0; record.attempt_id = null;
         record.state = 'queued'; record.next_attempt_at = this.soonest(target, record.last_accepted_at);
       }
@@ -187,14 +223,14 @@ export class WakeWebhook {
   async alarm(): Promise<void> {
     const attempt = await this.exclusive(async () => {
       const record = await this.storage.get<RecordState>(key);
-      if (!record || !queued(record.state)) return null;
+      if (!record || !queued(record.state) && !await this.startOverdue(record)) return null;
       let target: Target | null;
       try { target = await this.target(record.principal_id); }
       catch { record.state = 'invalid'; await this.finish(record); return null; }
       if (!target) { record.state = 'disabled'; await this.finish(record); return null; }
       const fingerprint = await hash(JSON.stringify(target));
       if (record.fingerprint !== fingerprint) { record.fingerprint = fingerprint; record.provider = target.provider; record.attempts = 0; record.accepted_seq = 0; }
-      const pending = await this.pending(record.principal_id, target.provider);
+      const pending = await this.pending(record.principal_id, target.provider, record.overdue);
       if (!pending?.active || pending.seq === null) {
         record.state = pending?.active ? 'idle' : 'disabled'; await this.finish(record); return null;
       }
@@ -245,7 +281,7 @@ export class WakeWebhook {
       record.last_http_status = status; record.attempt_id = null;
       if (status === 200) {
         record.accepted_seq = Math.max(record.accepted_seq, attempt.record.target_seq);
-        record.last_accepted_at = new Date(this.clock()).toISOString();
+        record.last_accepted_at = new Date(this.clock()).toISOString(); record.overdue = false;
         // One conversation is answered per run; others, or messages that arrived meanwhile, follow.
         const more = attempt.target.provider === 'openai' ? (await this.pending(record.principal_id, 'openai'))?.seq ?? null : null;
         if (more !== null) record.target_seq = more;
@@ -261,8 +297,8 @@ export class WakeWebhook {
     });
   }
   private async finish(record: RecordState) {
-    record.next_attempt_at = null; record.attempt_id = null;
-    await this.storage.put(key, record); await this.storage.deleteAlarm();
+    record.next_attempt_at = null; record.attempt_id = null; record.overdue = false;
+    await this.rest(record);
   }
 }
 

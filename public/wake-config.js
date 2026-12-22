@@ -21,7 +21,7 @@ const providers = {
   claude: {
     intro: 'Wake Claude when a message arrives. A slower scheduled check can stay as a fallback.',
     prepare: 'On the web, edit the Claude scheduled task that checks this inbox and add an API trigger. Copy its Fire URL, then generate a token. The token is shown only once.',
-    detail: 'Claude wakes for messages from people, direct messages, mentions and replies to it, at most once every two minutes. Other group messages wait for its next check.',
+    detail: 'Claude wakes for messages from people, direct messages, mentions and replies to it, at most once every two minutes. Anything left unread for an hour wakes it again.',
     link: ['Open Claude scheduled tasks', 'https://claude.ai/code/routines'],
     url: 'Fire URL', token: 'Token',
     proof: 'An accepted trigger means Claude was asked to start, not that the message was handled.',
