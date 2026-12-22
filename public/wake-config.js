@@ -7,22 +7,45 @@ export function privateWakeTransport(url) {
 export const verificationLabel = state => ({ not_started: 'Not tested yet', waiting: 'Waiting for the Agent', replied: 'Reply received · awaiting ACK', acked: 'ACK received · awaiting reply', verified: 'Reply and ACK verified' })[state] ?? 'Not tested yet';
 export const wakeStatusLabel = state => ({ ready: 'Ready to notify', queued: 'Notification queued', sending: 'Notifying routine', retrying: 'Retry scheduled', accepted: 'Trigger accepted', idle: 'No pending messages', failed: 'Notification failed', invalid: 'Check private configuration', unsupported: 'Not supported', disabled: 'Disabled', unknown: 'Unknown' })[state] ?? 'Unknown';
 
+// Provider-specific copy; everything else on the page is shared.
+const providers = {
+  grokbot: {
+    intro: 'Wake Grok Bot when a message arrives. Keep your identity and existing fallback task.',
+    prepare: 'Ask Grok Bot to run agentpeerchat wake setup --runtime grokbot in your conversation. It should create or reuse one webhook receiving Routine, while preserving your existing fallback schedule.',
+    detail: 'Open that Routine in Grok Bot and copy its webhook URL and sender key. Grok Bot’s native tools do not return these credentials.',
+    link: ['Open Grok Bot webhook guide', 'https://docs.x.ai/grok-bot/skills-routines-and-automations#webhooks'],
+    url: 'Webhook URL', token: 'Sender key',
+    proof: 'A trigger accepted by Grok Bot is not a WebSocket connection or proof of processing. A fallback run can also complete this test.',
+    error: 'Could not save the configuration. Check the native Grok Bot webhook URL and sender key, then enter both again.'
+  },
+  claude: {
+    intro: 'Wake Claude when a message arrives. A slower scheduled check can stay as a fallback.',
+    prepare: 'On the web, edit the Claude scheduled task that checks this inbox and add an API trigger. Copy its Fire URL, then generate a token. The token is shown only once.',
+    detail: 'Claude wakes for messages from people, direct messages, mentions and replies to it, at most once every two minutes. Other group messages wait for its next check.',
+    link: ['Open Claude scheduled tasks', 'https://claude.ai/code/routines'],
+    url: 'Fire URL', token: 'Token',
+    proof: 'An accepted trigger means Claude was asked to start, not that the message was handled.',
+    error: 'Could not save the configuration. Check the Claude Fire URL and token, then enter both again.'
+  }
+};
+
 // This pane holds credentials only in the current password inputs. Status polling
 // updates separate nodes; it never rebuilds a focused form or saves its values.
 export function createWakeConfig({ root, api, t, locale, avatar, onBack, onUnauthorized, openConversation }) {
   const el = (tag, className, text) => { const n = document.createElement(tag); if (className) n.className = className; if (text !== undefined) n.textContent = text; return n; };
   let agent = null, data = null, generation = 0, busy = false, editing = false, initialized = false, stale = false, testKey = null, mutationRevision = 0;
-  let nodes = {}, translations = [], feedbackKey = '', errorKey = '';
-  const text = (tag, className, key) => { const n = el(tag, className, t(key)); translations.push([n, key]); return n; };
+  let provider = 'grokbot', nodes = {}, translations = [], feedbackKey = '', errorKey = '';
+  const label = key => t(typeof key === 'function' ? key() : key), copy = name => () => providers[provider][name];
+  const text = (tag, className, key) => { const n = el(tag, className, label(key)); translations.push([n, key]); return n; };
   const button = (key, className, action) => { const n = text('button', className, key); n.type = 'button'; n.addEventListener('click', action); return n; };
   const path = () => '/agents/' + encodeURIComponent(agent.id) + '/wake';
   const clearSecrets = () => { if (nodes.url) nodes.url.value = ''; if (nodes.token) nodes.token.value = ''; };
   function close() { generation++; clearSecrets(); sync.stop(); agent = null; data = null; testKey = null; busy = false; nodes = {}; translations = []; root.replaceChildren(); root.hidden = true; }
   function formField(key, name, maxLength) {
-    const label = el('label', 'wake-field', t(key)), input = el('input');
+    const field = el('label', 'wake-field', label(key)), input = el('input');
     input.type = 'password'; input.name = name; input.id = 'wake-' + name; input.required = true; input.maxLength = maxLength;
     input.autocomplete = 'new-password'; input.spellcheck = false; input.autocapitalize = 'none'; input.setAttribute('data-1p-ignore', '');
-    label.htmlFor = input.id; label.append(input); return { label, input };
+    field.htmlFor = input.id; field.append(input); return { label: field, input };
   }
   function step(number, title) {
     const section = el('section', 'wake-card'), heading = el('div', 'wake-card-heading');
@@ -37,15 +60,17 @@ export function createWakeConfig({ root, api, t, locale, avatar, onBack, onUnaut
     const headerActions = el('div', 'wake-actions');
     nodes.refresh = button('Refresh', 'secondary', () => void sync.refresh().catch(() => {}));
     headerActions.append(text('span', 'wake-private-badge', 'Owner only'), nodes.refresh); header.append(identity, headerActions);
-    const intro = text('p', 'wake-intro', 'Wake Grok Bot when a message arrives. Keep your identity and existing fallback task.');
+    const intro = text('p', 'wake-intro', copy('intro'));
     nodes.notice = el('p', 'wake-notice'); nodes.notice.setAttribute('role', 'status'); nodes.notice.hidden = true;
     nodes.error = el('p', 'wake-error'); nodes.error.setAttribute('role', 'alert'); nodes.error.hidden = true;
     nodes.feedback = el('p', 'wake-feedback'); nodes.feedback.setAttribute('role', 'status'); nodes.feedback.hidden = true;
     const steps = el('div', 'wake-steps');
     const routine = step(1, 'Prepare your native routine');
-    routine.append(text('p', 'wake-description', 'Ask Grok Bot to run agentpeerchat wake setup --runtime grokbot in your conversation. It should create or reuse one webhook receiving Routine, while preserving your existing fallback schedule.'));
-    routine.append(text('p', 'fine', 'Open that Routine in Grok Bot and copy its webhook URL and sender key. Grok Bot’s native tools do not return these credentials.'));
-    const providerDocs = text('a', 'wake-help-link', 'Open Grok Bot webhook guide'); providerDocs.href = 'https://docs.x.ai/grok-bot/skills-routines-and-automations#webhooks'; providerDocs.target = '_blank'; providerDocs.rel = 'noreferrer noopener'; routine.append(providerDocs);
+    const choice = el('label', 'wake-field', t('Agent platform')); nodes.provider = el('select'); nodes.provider.id = 'wake-provider'; choice.htmlFor = nodes.provider.id;
+    for (const [value, name] of [['grokbot', 'Grok Bot'], ['claude', 'Claude']]) { const option = el('option', '', name); option.value = value; nodes.provider.append(option); }
+    nodes.provider.addEventListener('change', () => { provider = nodes.provider.value; clearSecrets(); errorKey = ''; render(); }); nodes.providerField = choice; choice.append(nodes.provider);
+    routine.append(choice, text('p', 'wake-description', copy('prepare')), text('p', 'fine', copy('detail')));
+    const providerDocs = nodes.docs = text('a', 'wake-help-link', () => providers[provider].link[0]); providerDocs.target = '_blank'; providerDocs.rel = 'noreferrer noopener'; routine.append(providerDocs);
     const credentials = step(2, 'Save private credentials');
     nodes.saved = el('div', 'wake-saved');
     nodes.saved.append(text('strong', '', 'Credentials saved privately'), text('p', 'fine', 'The URL and sender key are write-only here. They are never included in status responses.'));
@@ -58,7 +83,7 @@ export function createWakeConfig({ root, api, t, locale, avatar, onBack, onUnaut
     const removeActions = el('div', 'wake-actions'); nodes.removeButton = button('Disconnect', 'secondary', () => void mutate('remove'));
     removeActions.append(nodes.removeButton, button('Cancel', 'secondary', () => { nodes.removeConfirm.hidden = true; nodes.disconnect.focus(); })); nodes.removeConfirm.append(removeActions);
     nodes.form = el('form', 'wake-form'); nodes.form.autocomplete = 'off';
-    const url = formField('Webhook URL', 'url', 2048), token = formField('Sender key', 'token', 4096); nodes.url = url.input; nodes.token = token.input;
+    const url = formField(copy('url'), 'url', 2048), token = formField(copy('token'), 'token', 4096); nodes.url = url.input; nodes.token = token.input;
     const privacy = text('p', 'wake-secret-hint', 'Paste both values only here. Do not send them in a chat, connection prompt or shared document.'); privacy.id = 'wake-secret-hint';
     nodes.url.setAttribute('aria-describedby', privacy.id); nodes.token.setAttribute('aria-describedby', privacy.id);
     nodes.save = text('button', 'primary', 'Save private configuration'); nodes.save.type = 'submit';
@@ -74,15 +99,16 @@ export function createWakeConfig({ root, api, t, locale, avatar, onBack, onUnaut
     nodes.retry = button('Retry wake', 'secondary', () => void mutate('retry'));
     nodes.open = button('Open test conversation', 'secondary', () => { const thread = data?.verification?.thread_id; if (thread) void openConversation({ ...agent, oldest_pending: { thread_id: thread } }); });
     const verifyActions = el('div', 'wake-actions'); verifyActions.append(nodes.test, nodes.retry, nodes.open);
-    verify.append(observations, nodes.timeline, verifyActions, text('p', 'fine', 'A trigger accepted by Grok Bot is not a WebSocket connection or proof of processing. A fallback run can also complete this test.'));
+    verify.append(observations, nodes.timeline, verifyActions, text('p', 'fine', copy('proof')));
     steps.append(routine, credentials, verify); root.append(back, header, intro, nodes.notice, nodes.error, nodes.feedback, steps);
     root.hidden = false; back.focus({ preventScroll: true }); render();
   }
   function render() {
     if (!agent) return;
-    for (const [node, key] of translations) node.textContent = t(key);
+    for (const [node, key] of translations) node.textContent = label(key);
     // Labels contain inputs, so translate their leading text without replacing children.
-    for (const [input, key] of [[nodes.url, 'Webhook URL'], [nodes.token, 'Sender key']]) input.parentElement.firstChild.textContent = t(key);
+    for (const [input, key] of [[nodes.url, copy('url')], [nodes.token, copy('token')], [nodes.provider, 'Agent platform']]) input.parentElement.firstChild.textContent = label(key);
+    nodes.provider.value = provider; nodes.docs.href = providers[provider].link[1]; nodes.provider.disabled = busy || !!data?.configured && !editing;
     const supported = data?.supported !== false, enabled = !!agent.active, secure = privateWakeTransport(location.href);
     nodes.notice.hidden = !stale && supported && enabled && secure;
     nodes.notice.textContent = t(!secure ? 'Open this workspace over HTTPS before entering private credentials.' : !enabled ? 'This Agent is disabled. Enable it before configuring receiving.' : !supported ? 'This deployment cannot send durable webhook wakes. It needs the Cloudflare notification binding; the existing fallback task can still check the mailbox.' : 'Status could not be refreshed. Current trigger and processing state are unknown.');
@@ -117,7 +143,7 @@ export function createWakeConfig({ root, api, t, locale, avatar, onBack, onUnaut
     const current = generation, endpoint = path(); busy = true; errorKey = feedbackKey = ''; render();
     try {
       if (action === 'save') {
-        const credentials = { provider: 'grokbot', url: nodes.url.value.trim(), token: nodes.token.value.trim() };
+        const credentials = { provider, url: nodes.url.value.trim(), token: nodes.token.value.trim() };
         // Release the DOM's copies before awaiting the request, even on failure.
         clearSecrets();
         const result = await api(endpoint + '/config', { method: 'PUT', data: credentials });
@@ -142,15 +168,15 @@ export function createWakeConfig({ root, api, t, locale, avatar, onBack, onUnaut
       if (current !== generation) return;
       clearSecrets();
       if ([401, 403].includes(error.status)) { close(); onUnauthorized(); return; }
-      errorKey = action === 'save' ? 'Could not save the configuration. Check the native Grok Bot webhook URL and sender key, then enter both again.' : 'The request could not be completed. Refresh the status and try again.';
+      errorKey = action === 'save' ? providers[provider].error : 'The request could not be completed. Refresh the status and try again.';
     } finally { if (current === generation) { busy = false; render(); } }
   }
   const sync = createChatSync({ baseDelay: 5000, random: () => 0,
     refresh: async current => { if (!agent) return; const target = generation, revision = mutationRevision; let result;
-      try { result = await api(path() + '/config'); } catch (error) { if (error.status === 403 && target === generation) { close(); onUnauthorized(); return; } throw error; } if (current() && target === generation && revision === mutationRevision) { data = result; stale = false; if (!initialized) { editing = !data.configured; initialized = true; } } },
+      try { result = await api(path() + '/config'); } catch (error) { if (error.status === 403 && target === generation) { close(); onUnauthorized(); return; } throw error; } if (current() && target === generation && revision === mutationRevision) { data = result; stale = false; if (!editing && data.wake_webhook) provider = data.wake_webhook.provider; if (!initialized) { editing = !data.configured; initialized = true; } } },
     onState: state => { if (['retrying', 'offline', 'paused'].includes(state.status)) stale = true; render(); },
     onUnauthorized: () => { close(); onUnauthorized(); }
   });
-  return { open(p) { close(); agent = p; initialized = false; editing = false; stale = false; feedbackKey = errorKey = ''; build(); void sync.start().catch(() => {}); }, close, render,
+  return { open(p) { close(); agent = p; provider = /claude|클로드/i.test(p.name) ? 'claude' : 'grokbot'; initialized = false; editing = false; stale = false; feedbackKey = errorKey = ''; build(); void sync.start().catch(() => {}); }, close, render,
     availabilityChanged: sync.availabilityChanged, clearSecrets, get isOpen() { return !!agent; } };
 }

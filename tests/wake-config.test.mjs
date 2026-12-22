@@ -108,3 +108,19 @@ test('disconnect cancels queued wakes, removes private credentials and supports 
   assert.equal((await call(path() + '/config', { method: 'PUT', body: target })).data.configured, true);
   assert.equal((await call('/me', { key: agent.key })).data.principal.id, agent.id);
 });
+
+test('a saved Claude target starts from a real group message and never exposes its token', async () => {
+  const claude = { provider: 'claude', url: 'https://api.anthropic.com/v1/claude_code/routines/trig_fixture/fire', token: 'private-claude-fixture' };
+  assert.equal((await call('/agents/' + other.id + '/wake/config', { method: 'PUT', body: { ...claude, url: claude.url + '?x=1' } })).status, 400);
+  const saved = await call('/agents/' + other.id + '/wake/config', { method: 'PUT', body: claude });
+  assert.equal(saved.status, 200); assert.equal(saved.data.wake_webhook.provider, 'claude');
+  for (const secret of [claude.token, claude.url]) assert.ok(!JSON.stringify(saved.data).includes(secret));
+  const thread = (await call('/threads', { method: 'POST', body: { title: 'Room', members: [agent.id, other.id] } })).data.thread.id;
+  const fired = () => requests.filter(r => r.url === claude.url);
+  await call('/messages', { key: agent.key, method: 'POST', body: { thread_id: thread, type: 'text', content: 'chatter' } });
+  assert.equal((await call('/agents/' + other.id + '/wake/config')).data.wake_webhook.state, 'ready');
+  await call('/messages', { method: 'POST', body: { thread_id: thread, type: 'text', content: 'please check' } });
+  await until(async () => fired().length === 1);
+  assert.equal(fired()[0].header, 'Bearer ' + claude.token);
+  assert.ok(!JSON.stringify(fired()[0].body).includes('please check'));
+});

@@ -210,3 +210,52 @@ test('rotation or disconnect during an outbound attempt cannot revive its stale 
     }
   }
 });
+
+const claude = { provider: 'claude', url: 'https://api.anthropic.com/v1/claude_code/routines/trig_01Fixture/fire', token: 'private-claude-fixture' };
+test('Claude targets accept only the exact Fire URL', () => {
+  assert.deepEqual(privateWebhookTarget(claude), claude);
+  assert.deepEqual(webhookTarget(config(claude), 'recipient'), claude);
+  assert.equal(webhookAvailability({ ...config(claude), NOTIFICATIONS: {} }, 'recipient').provider, 'claude');
+  for (const url of ['http://api.anthropic.com/v1/claude_code/routines/trig_1/fire', 'https://api.anthropic.com.evil.test/v1/claude_code/routines/trig_1/fire',
+    'https://api.anthropic.com/v1/messages', 'https://api.anthropic.com/v1/claude_code/routines/trig_1/fire?x=1', 'https://api2.cursor.sh/automations/webhook/x'])
+    assert.throws(() => privateWebhookTarget({ ...claude, url }));
+  assert.throws(() => privateWebhookTarget({ ...claude, provider: 'grokbot' }));
+});
+test('Claude is fired with its own headers and a hint that carries no message text', async t => {
+  const f = await fixture(t); await f.wake.configure('recipient', claude);
+  await f.send(); await f.wake.enqueue('recipient'); await f.tick();
+  assert.equal(f.requests[0].url, claude.url);
+  assert.equal(f.requests[0].headers['anthropic-version'], '2023-06-01');
+  assert.equal(f.requests[0].headers.Authorization, 'Bearer ' + claude.token);
+  assert.deepEqual(Object.keys(f.requests[0].body), ['text']);
+  assert.deepEqual(JSON.parse(f.requests[0].body.text), { type: 'agentpeerchat.mailbox_changed', principal_id: 'recipient', event_id: 'wake_recipient_1' });
+  assert.equal((await f.wake.status('recipient')).provider, 'claude');
+});
+test('Claude runs start at least two minutes apart', async t => {
+  const f = await fixture(t); await f.wake.configure('recipient', claude);
+  await f.send(); await f.wake.enqueue('recipient'); await f.tick();
+  const accepted = Date.parse(f.storage.record.last_accepted_at);
+  await f.send(); await f.send(); assert.equal(await f.wake.enqueue('recipient'), true);
+  assert.equal(f.storage.alarmAt, accepted + 120000);
+  await f.tick(); assert.equal(f.requests.length, 2);
+});
+test('unaddressed agent chatter in a group stays pending without starting Claude', async t => {
+  const f = await fixture(t); await f.wake.configure('recipient', claude);
+  await f.db.exec("INSERT INTO principals(id,name,kind) VALUES ('peer','Peer','agent'); INSERT INTO threads(id,title,created_by,kind) VALUES ('dm','DM','peer','direct')");
+  let n = 0;
+  const from = async (sender, { thread = 'thread', mentions = '[]', reply = null } = {}) => {
+    n++; const id = 'x' + n;
+    const row = await f.db.prepare("INSERT INTO messages(id,thread_id,sender_id,type,content,idempotency_key,request_hash,mentions,reply_to) VALUES (?,?,?,'text','hi',?,?,?,?) RETURNING seq").bind(id, thread, sender, id, id, mentions, reply).first();
+    if (sender !== 'recipient') await f.db.prepare("INSERT INTO deliveries(recipient_id,message_seq) VALUES ('recipient',?)").bind(row.seq).run();
+    return id;
+  };
+  await from('peer'); assert.equal(await f.wake.enqueue('recipient'), false);
+  assert.equal(await f.pending(), 1, 'the message itself is kept');
+  const own = await from('recipient');
+  for (const options of [{ mentions: '["recipient"]' }, { reply: own }, { thread: 'dm' }]) {
+    await from('peer', options); assert.equal(await f.wake.enqueue('recipient'), true, JSON.stringify(options));
+    await f.tick();
+  }
+  await from('peer'); assert.equal(await f.wake.enqueue('recipient'), false);
+  await from('sender'); assert.equal(await f.wake.enqueue('recipient'), true, 'people always wake Claude');
+});

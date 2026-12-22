@@ -4,11 +4,14 @@ import { hash } from './security';
 // Grok Bot Routines use Bearer authentication and HTTP 200 (not Grok.com's
 // HMAC protocol). Browser registration has a narrower provider allowlist than
 // the legacy operator-owned binding.
-type Target = { provider: 'grokbot'; url: string; token: string };
+// Claude scheduled tasks expose a fixed per-task Fire URL with their own token. Every
+// accepted call starts a model run, so those wakes are filtered and spaced out below.
+type Provider = 'grokbot' | 'claude';
+type Target = { provider: Provider; url: string; token: string };
 interface PrivateConfig { principal_id: string; target: Target | null }
 type State = 'ready' | 'queued' | 'sending' | 'retrying' | 'accepted' | 'idle' | 'failed' | 'invalid' | 'unsupported' | 'disabled' | 'unknown';
 export interface WakeWebhookStatus {
-  provider: 'grokbot'; state: State; attempts: number;
+  provider: Provider; state: State; attempts: number;
   last_attempt_at: string | null; last_accepted_at: string | null;
   next_attempt_at: string | null; last_http_status: number | null;
 }
@@ -21,8 +24,9 @@ const key = 'wake-webhook';
 const configKey = 'wake-webhook-private-config';
 const maxAttempts = 5;
 const delay = (attempt: number) => 30000 * 2 ** Math.max(0, attempt - 1);
+const claudeGap = 120000;
 const queued = (state: State) => ['queued', 'sending', 'retrying'].includes(state);
-const empty = (state: State): WakeWebhookStatus => ({ provider: 'grokbot', state, attempts: 0,
+const empty = (state: State, provider: Provider = 'grokbot'): WakeWebhookStatus => ({ provider, state, attempts: 0,
   last_attempt_at: null, last_accepted_at: null, next_attempt_at: null, last_http_status: null });
 
 // A saved URL can cause server-side requests. Accept only the native provider's
@@ -31,14 +35,16 @@ export function privateWebhookTarget(value: unknown): Target {
   try {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error();
     const target = value as Record<string, unknown>;
-    if (target.provider !== 'grokbot' || typeof target.url !== 'string' || target.url.length > 2048
+    const endpoint = target.provider === 'claude'
+      ? { host: 'api.anthropic.com', path: /^\/v1\/claude_code\/routines\/trig_[A-Za-z0-9]{1,128}\/fire$/ }
+      : { host: 'api2.cursor.sh', path: /^\/automations\/webhook\/[A-Za-z0-9_-]{1,256}$/ };
+    if (target.provider !== 'grokbot' && target.provider !== 'claude' || typeof target.url !== 'string' || target.url.length > 2048
       || typeof target.token !== 'string' || !/^[\x21-\x7e]{1,4096}$/.test(target.token)) throw Error();
     const url = new URL(target.url);
-    if (url.protocol !== 'https:' || url.hostname !== 'api2.cursor.sh' || url.port || url.username || url.password
-      || url.search || url.hash || !/^\/automations\/webhook\/[A-Za-z0-9_-]{1,256}$/.test(url.pathname)
-      || target.url !== url.href) throw Error();
-    return { provider: 'grokbot', url: url.href, token: target.token };
-  } catch { throw Error('Use the Grok Bot Routine POST URL and sender key from its desktop panel.'); }
+    if (url.protocol !== 'https:' || url.hostname !== endpoint.host || url.port || url.username || url.password
+      || url.search || url.hash || !endpoint.path.test(url.pathname) || target.url !== url.href) throw Error();
+    return { provider: target.provider, url: url.href, token: target.token };
+  } catch { throw Error('Use the Grok Bot Routine POST URL and sender key, or the Claude Fire URL and token.'); }
 }
 
 export function webhookTarget(env: Env, principal: string): Target | null {
@@ -48,6 +54,7 @@ export function webhookTarget(env: Env, principal: string): Target | null {
     if (!config || typeof config !== 'object' || Array.isArray(config)) throw Error();
     if (!Object.hasOwn(config, principal)) return null;
     const target = config[principal];
+    if (target?.provider === 'claude') return privateWebhookTarget(target);
     if (!target || target.provider !== 'grokbot' || typeof target.url !== 'string' || target.url.length > 2048
       || typeof target.token !== 'string' || !/^[\x21-\x7e]{1,4096}$/.test(target.token)) throw Error();
     const url = new URL(target.url), host = url.hostname.toLowerCase().replace(/\.$/, '');
@@ -62,8 +69,9 @@ export function webhookTarget(env: Env, principal: string): Target | null {
 
 export function webhookAvailability(env: Env, principal: string, active = true): WakeWebhookStatus | null {
   try {
-    if (!webhookTarget(env, principal)) return null;
-    return empty(!active ? 'disabled' : env.NOTIFICATIONS ? 'unknown' : 'unsupported');
+    const target = webhookTarget(env, principal);
+    if (!target) return null;
+    return empty(!active ? 'disabled' : env.NOTIFICATIONS ? 'unknown' : 'unsupported', target.provider);
   } catch { return empty('invalid'); }
 }
 
@@ -107,30 +115,41 @@ export class WakeWebhook {
       await this.storage.deleteAlarm();
     });
   }
-  private async pending(principal: string) {
+  // Claude wakes for people, direct chats, mentions and replies to it. Other group
+  // traffic stays pending for its next run, so agents chatting cannot burn model runs.
+  private async pending(principal: string, provider: Provider) {
+    const addressed = provider !== 'claude' ? '' : ` AND EXISTS (SELECT 1 FROM messages m
+      JOIN threads t ON t.id=m.thread_id JOIN principals s ON s.id=m.sender_id
+      WHERE m.seq=d.message_seq AND (s.kind<>'agent' OR t.kind='direct'
+        OR EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE json_each.value=p.id)
+        OR EXISTS (SELECT 1 FROM messages r WHERE r.id=m.reply_to AND r.sender_id=p.id)))`;
     return await this.env.DB.prepare(`SELECT p.active, MAX(d.message_seq) AS seq FROM principals p
-      LEFT JOIN deliveries d ON d.recipient_id=p.id AND d.acked_at IS NULL
+      LEFT JOIN deliveries d ON d.recipient_id=p.id AND d.acked_at IS NULL${addressed}
       WHERE p.id=? AND p.kind='agent' GROUP BY p.id`).bind(principal).first<{ active: number; seq: number | null }>();
+  }
+  private soonest(target: Target, lastAcceptedAt: string | null): number {
+    if (target.provider !== 'claude') return this.clock() + 1000;
+    return Math.max(this.clock() + 5000, lastAcceptedAt ? Date.parse(lastAcceptedAt) + claudeGap : 0);
   }
   async status(principal: string): Promise<WakeWebhookStatus | null> {
     let target: Target | null;
     try { target = await this.target(principal); } catch { return empty('invalid'); }
     if (!target) return null;
-    if (!this.env.NOTIFICATIONS) return empty('unsupported');
+    if (!this.env.NOTIFICATIONS) return empty('unsupported', target.provider);
     const record = await this.storage.get<RecordState>(key);
-    if (!record || record.principal_id !== principal || record.fingerprint !== await hash(JSON.stringify(target))) return empty('ready');
+    if (!record || record.principal_id !== principal || record.fingerprint !== await hash(JSON.stringify(target))) return empty('ready', target.provider);
     return publicStatus(record);
   }
   async enqueue(principal: string, force = false): Promise<boolean> {
     return this.exclusive(async () => {
       const target = await this.target(principal);
       if (!target) return false;
-      const pending = await this.pending(principal);
+      const pending = await this.pending(principal, target.provider);
       if (!pending?.active || pending.seq === null) return false;
       const fingerprint = await hash(JSON.stringify(target));
       let record = await this.storage.get<RecordState>(key);
       if (!record || record.fingerprint !== fingerprint || record.principal_id !== principal) {
-        record = { ...empty('ready'), principal_id: principal, fingerprint, accepted_seq: 0,
+        record = { ...empty('ready', target.provider), principal_id: principal, fingerprint, accepted_seq: 0,
           target_seq: 0, next_attempt_at: null, attempt_id: null };
       }
       if (queued(record.state)) {
@@ -139,7 +158,7 @@ export class WakeWebhook {
       } else {
         if (!force && (pending.seq <= record.accepted_seq || record.state === 'failed' && pending.seq <= record.target_seq)) return false;
         record.target_seq = pending.seq; record.attempts = 0; record.attempt_id = null;
-        record.state = 'queued'; record.next_attempt_at = this.clock() + 1000;
+        record.state = 'queued'; record.next_attempt_at = this.soonest(target, record.last_accepted_at);
       }
       await this.storage.put(key, record);
       await this.storage.setAlarm(record.next_attempt_at!);
@@ -155,8 +174,8 @@ export class WakeWebhook {
       catch { record.state = 'invalid'; await this.finish(record); return null; }
       if (!target) { record.state = 'disabled'; await this.finish(record); return null; }
       const fingerprint = await hash(JSON.stringify(target));
-      if (record.fingerprint !== fingerprint) { record.fingerprint = fingerprint; record.attempts = 0; record.accepted_seq = 0; }
-      const pending = await this.pending(record.principal_id);
+      if (record.fingerprint !== fingerprint) { record.fingerprint = fingerprint; record.provider = target.provider; record.attempts = 0; record.accepted_seq = 0; }
+      const pending = await this.pending(record.principal_id, target.provider);
       if (!pending?.active || pending.seq === null) {
         record.state = pending?.active ? 'idle' : 'disabled'; await this.finish(record); return null;
       }
@@ -175,12 +194,17 @@ export class WakeWebhook {
     });
     if (!attempt) return;
     let status: number | null = null, retryAt = 0;
+    const claude = attempt.target.provider === 'claude';
+    const hint = { type: 'agentpeerchat.mailbox_changed', principal_id: attempt.record.principal_id,
+      event_id: 'wake_' + attempt.record.principal_id + '_' + attempt.record.target_seq };
     try {
       const response = await this.fetcher(attempt.target.url, {
-        method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(8000),
-        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + attempt.target.token },
-        body: JSON.stringify({ type: 'agentpeerchat.mailbox_changed', principal_id: attempt.record.principal_id,
-          event_id: 'wake_' + attempt.record.principal_id + '_' + attempt.record.target_seq })
+        // Claude answers after creating the run and has no idempotency, so an early
+        // timeout would start a duplicate. Stay below the first retry delay.
+        method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(claude ? 25000 : 8000),
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + attempt.target.token,
+          ...(claude ? { 'anthropic-version': '2023-06-01' } : {}) },
+        body: JSON.stringify(claude ? { text: JSON.stringify(hint) } : hint)
       });
       status = response.status;
       const after = response.headers.get('Retry-After');
@@ -198,7 +222,7 @@ export class WakeWebhook {
         record.accepted_seq = Math.max(record.accepted_seq, attempt.record.target_seq);
         record.last_accepted_at = new Date(this.clock()).toISOString();
         if (record.target_seq > attempt.record.target_seq) {
-          record.state = 'queued'; record.attempts = 0; record.next_attempt_at = this.clock() + 1000;
+          record.state = 'queued'; record.attempts = 0; record.next_attempt_at = this.soonest(attempt.target, record.last_accepted_at);
         } else { record.state = 'accepted'; await this.finish(record); return; }
       } else if (record.attempts >= maxAttempts || status !== null && ![408, 429].includes(status) && status < 500) {
         record.state = 'failed'; await this.finish(record); return;

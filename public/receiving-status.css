@@ -126,6 +126,7 @@
 .wake-field{display:block;color:var(--ink);font-size:12px;font-weight:500;min-width:0}
 .wake-field input{display:block;margin:10px 0 0;width:100%;min-width:0;background:var(--base);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:1px;font-size:13px;border-radius:8px}
 .wake-field input:focus{outline:2px solid #8d98ff;outline-offset:2px}
+.wake-field select{display:block;margin:10px 0 16px;width:100%;min-width:0;font-size:13px;border-radius:8px}
 .wake-secret-hint{grid-column:1/-1;font-size:12px;line-height:1.8;color:var(--muted);margin:0}
 .wake-actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .wake-form>.wake-actions{grid-column:1/-1}
