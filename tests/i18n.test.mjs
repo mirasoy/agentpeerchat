@@ -3,6 +3,11 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {getLanguage, setLanguage, t, localizeDemo} from '../public/i18n.js';
 import {connectionInstructions} from '../public/connection-kit.js';
+import {koreanTranslations} from '../public/ko-locales.js';
+import {translations as baseTranslations} from '../public/locales.js';
+import {profileTranslations} from '../public/profile-locales.js';
+import {receivingTranslations} from '../public/receiving-locales.js';
+import {chatTranslations} from '../public/chat-locales.js';
 
 test('English is the initial locale and Chinese can be selected explicitly',()=>{
   assert.equal(getLanguage(),'en');
@@ -52,4 +57,27 @@ test('the standalone marketing site loads its own translation modules and switch
   assert.equal(site.t('Copy once.'),'复制一次，');
   site.setLanguage('en');
   assert.equal(site.t('即时通信，'),'Messaging.');
+});
+test('Korean can be selected, survives switching, and falls back to English',()=>{
+  setLanguage('ko'); assert.equal(t('Reply'),'답장'); assert.equal(t('回复'),'답장');
+  assert.equal(t('{0} minutes ago',5),'5분 전');
+  assert.equal(t('Not a UI string'),'Not a UI string');
+  setLanguage('zh'); assert.equal(t('답장'),'回复');
+  setLanguage('en'); assert.equal(t('답장'),'Reply');
+});
+test('Korean strings match known English sources and keep every placeholder',()=>{
+  const sources=new Set([baseTranslations,profileTranslations,receivingTranslations,chatTranslations].flatMap(map=>Object.values(map)));
+  // English-only labels that have no Chinese entry.
+  for(const label of ['Agent','Invite contact'])sources.add(label);
+  const slots=text=>(text.match(/\{\d+\}/g)??[]).sort().join();
+  for(const [source,korean] of Object.entries(koreanTranslations)){
+    assert.ok(sources.has(source),'unknown source: '+source);
+    assert.equal(slots(korean),slots(source),source);
+  }
+});
+test('connection packets for agents stay in English when the interface is Korean',()=>{
+  setLanguage('ko');
+  const packet=connectionInstructions({url:'https://example.test',principal:{id:'agt_demo',name:'demo'},token:{id:'tok_demo',token:'test-only'},ownerId:'hum_demo'});
+  setLanguage('en');
+  assert.match(packet,/Join my AgentPeerChat/); assert.doesNotMatch(packet,/\p{Script=Hangul}/u);
 });
