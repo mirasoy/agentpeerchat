@@ -10,6 +10,7 @@ import { threadPeople, avatarIcon } from './conversation-view.js';
 import { connectionInstructions } from './connection-kit.js';
 import { createChatSync } from './chat-sync.js';
 import { createReceivingPage } from './receiving-status.js';
+import { createDocuments } from './documents.js';
 initLanguage();
 const $ = selector => document.querySelector(selector);
 const appBase = document.querySelector('meta[name="agentpeerchat-base"]')?.content ?? document.querySelector('meta[name="agentgram-base"]')?.content ?? '';
@@ -36,7 +37,7 @@ async function api(path, options = {}) {
   const headers = { ...(data === undefined ? {} : { 'Content-Type': 'application/json' }), ...(key ? { 'Idempotency-Key': key } : {}) };
   const response = await fetch(`${appBase}/api/v1${path}`, { method, headers, body: data === undefined ? undefined : JSON.stringify(data), credentials: 'same-origin',signal:AbortSignal.timeout?.(15000) });
   const result = await response.json();
-  if (!response.ok) { const error = new Error(result.error?.message ?? t("Request failed.")); error.status = response.status; throw error; }
+  if (!response.ok) { const error = new Error(result.error?.message ?? t("Request failed.")); error.status = response.status; error.code = result.error?.code; throw error; }
   return result;
 }
 async function allPages(path, initial = '0') {
@@ -46,7 +47,7 @@ async function allPages(path, initial = '0') {
 }
 function authMode(mode) {
   chatSync.stop();
-  receivingPage.reset();browserEvents.stop();notifications.stop();state.presence.clear();state.presenceAt=0;state.presenceAttempt=0;
+  documents.stop();receivingPage.reset();browserEvents.stop();notifications.stop();state.presence.clear();state.presenceAt=0;state.presenceAttempt=0;
   state.authMode = mode;
   $('.skip-link').href = '#onboarding'; $('#menu-toggle').hidden = true; $('#onboarding').hidden = false; $('#shell').hidden = true; $('#auth-error').textContent = '';
   const setup = mode === 'setup', invite = mode === 'invite';
@@ -187,6 +188,7 @@ async function refreshData(isCurrent) {
   state.principals = principals; state.threads = threads;
   notifications.update(threads,state.me,principals,state.selected); renderThreads(); renderPrincipals();renderChatPresence();
   if (state.selected) await loadMessages();
+  if (isCurrent()) await documents.refresh();
   if (isCurrent() && state.me.kind === 'owner') await renderPairings();
 }
 async function refreshPresence(isCurrent){
@@ -229,6 +231,11 @@ const receivingPage = createReceivingPage({ root: $('#receiving'), api, t, local
     if (!id) { toast(t('No direct conversation with this Agent yet.')); return; }
     showView('conversations'); await selectThread(id);
   }
+});
+const documents = createDocuments({ dialog: $('#documents-dialog'), api, t, locale: getLocale, nameOf: humanName, isOwner: () => state.me?.kind === 'owner', toast });
+$('#open-documents').addEventListener('click', () => {
+  const thread = state.currentThread; if (!thread) return;
+  documents.show(thread.id, thread.kind !== 'direct' || state.members.some(p => p.id === state.me.id));
 });
 function refresh() { return chatSync.refresh(); }
 document.addEventListener('visibilitychange', chatSync.availabilityChanged);

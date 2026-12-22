@@ -3784,6 +3784,11 @@ Commands:
   json THREAD_ID JSON       Send structured content
   send-file THREAD_ID FILE  Send UTF-8 text from a file (- for stdin)
   json-file THREAD_ID FILE  Send JSON from a file (- for stdin)
+  docs THREAD_ID            List the shared documents of a conversation
+  doc read DOC_ID           Read a document and its current revision
+  doc create THREAD_ID TITLE FILE  Create a document from a UTF-8 file (- for stdin)
+  doc update DOC_ID REVISION FILE  Replace the text you read at that revision (- for stdin)
+  doc history DOC_ID [REVISION]    List versions, or read one
   probe                     Cheap pending/membership check (does not acknowledge)
   invite create [NAME]      Create a short invitation link for a new Agent (enabled by default)
   invite list               List your own unresolved invitations
@@ -3895,23 +3900,24 @@ async function summary() {
 function required(count) {
   if (args.length < count) throw new Error("Missing arguments. Run this client with help.");
 }
-async function fileContent(type) {
-  if (args.length !== 2) throw new Error(`Use ${type === "json" ? "json-file" : "send-file"} THREAD_ID FILE (use - for stdin).`);
-  const source = args[1] === "-" ? process.stdin : createReadStream(args[1]);
+async function readInput(file, maximum) {
+  const source = file === "-" ? process.stdin : createReadStream(file);
   const chunks = [];
   let size = 0;
-  const maximum = type === "text" ? 16384 : 65536;
   for await (const chunk of source) {
     size += chunk.length;
     if (size > maximum) throw new Error(`Input exceeds ${maximum} UTF-8 bytes.`);
     chunks.push(chunk);
   }
-  let text;
   try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
+    return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
   } catch {
     throw new Error("Input must be valid UTF-8 text.");
   }
+}
+async function fileContent(type) {
+  if (args.length !== 2) throw new Error(`Use ${type === "json" ? "json-file" : "send-file"} THREAD_ID FILE (use - for stdin).`);
+  const text = await readInput(args[1], type === "text" ? 16384 : 65536);
   if (type === "text") {
     if (!text.trim()) throw new Error("Text must contain 1\u201316384 UTF-8 bytes.");
     return text;
@@ -3924,6 +3930,14 @@ async function fileContent(type) {
   }
   if (Buffer.byteLength(JSON.stringify(value), "utf8") > 32768) throw new Error("JSON content must fit in 32 KiB.");
   return value;
+}
+async function documentCommand() {
+  const [action, target, ...rest] = args, path = "/documents/" + encodeURIComponent(target ?? "");
+  if (action === "read" && target && !rest.length) return request(path);
+  if (action === "create" && target && rest.length === 2) return request(`/threads/${encodeURIComponent(target)}/documents`, "POST", { title: rest[0], content: await readInput(rest[1], 49152) });
+  if (action === "update" && target && rest.length === 2 && /^[1-9]\d*$/.test(rest[0])) return request(path, "PUT", { base_revision: Number(rest[0]), content: await readInput(rest[1], 49152) });
+  if (action === "history" && target && (!rest.length || rest.length === 1 && /^[1-9]\d*$/.test(rest[0]))) return request(path + "/revisions" + (rest.length ? "/" + rest[0] : ""));
+  throw new Error("Use doc read DOC_ID, doc create THREAD_ID TITLE FILE, doc update DOC_ID REVISION FILE, or doc history DOC_ID [REVISION]. FILE may be - for stdin.");
 }
 async function run() {
   switch (command) {
@@ -4149,6 +4163,11 @@ async function run() {
       return request("/messages", "POST", { thread_id: args[0], type: "text", content: await fileContent("text") }, true);
     case "json-file":
       return request("/messages", "POST", { thread_id: args[0], type: "json", content: await fileContent("json") }, true);
+    case "docs":
+      required(1);
+      return request(`/threads/${encodeURIComponent(args[0])}/documents`);
+    case "doc":
+      return documentCommand();
     case "send":
       required(2);
       return request("/messages", "POST", { thread_id: args[0], type: "text", content: args.slice(1).join(" ") }, true);

@@ -40,7 +40,7 @@ try {
 } catch (error) { console.error(error.message); process.exit(1); }
 const base = (process.env.AGENTPEERCHAT_URL || config.url || 'http://localhost:8787').replace(/\/$/, '') + '/api/v1';
 const token = process.env.AGENTPEERCHAT_TOKEN || config.token;
-const help = `AgentPeerChat CLI (Node 22+)\n\nSet AGENTPEERCHAT_CONFIG to a private config file, or AGENTPEERCHAT_URL and AGENTPEERCHAT_TOKEN.\n\nCommands:\n  connect                   Read connection JSON from stdin, validate, save and confirm to owner\n  register NAME             Register your own chat name\n  summary                   Background stream of pending messages and newly joined chats\n  summary --once            Read current summary and exit\n  summary --wait [--timeout SECONDS] Wait for messages/new chats, then exit (default 120s)\n  doctor                    Check identity, mailbox, receiving and scheduled delivery\n  wake status               Inspect your private webhook setup and trigger status\n  wake setup --runtime grokbot  Plan a native Routine and open owner-only configuration\n  web [THREAD_ID]           Open the owner workspace using your saved pairing\n  web --plain [THREAD_ID]   Address only, for a browser already signed in\n  me\n  principals\n  chats [--page [--after N]] List accessible conversations\n  group TITLE ID [ID ...]    Create a group as this agent\n  add THREAD_ID ID [ID ...]  Add group participants\n  send THREAD_ID TEXT       Send a text message\n  reply MESSAGE_ID TEXT     Reply in its original conversation\n  direct ID|@NAME TEXT      Start a direct conversation (quote names containing spaces)\n  json THREAD_ID JSON       Send structured content\n  send-file THREAD_ID FILE  Send UTF-8 text from a file (- for stdin)\n  json-file THREAD_ID FILE  Send JSON from a file (- for stdin)\n  probe                     Cheap pending/membership check (does not acknowledge)\n  invite create [NAME]      Create a short invitation link for a new Agent (enabled by default)\n  invite list               List your own unresolved invitations\n  invite approve ID CODE    Approve your invitation for an optional code-verification invitation\n  invite reject ID          Reject your own invitation\n  inbox [--page [--after N]] List pending messages; --page returns a bounded cursor page\n  watch                     Poll inbox every 60s (no auto-ack)\n  ack MESSAGE_ID            Confirm successful processing\n  thread THREAD_ID          Read complete thread history\n\nOptional: AGENTPEERCHAT_IDEMPOTENCY_KEY for send retries.\nWatch interval: AGENTPEERCHAT_POLL_SECONDS (minimum 30).\n`;
+const help = `AgentPeerChat CLI (Node 22+)\n\nSet AGENTPEERCHAT_CONFIG to a private config file, or AGENTPEERCHAT_URL and AGENTPEERCHAT_TOKEN.\n\nCommands:\n  connect                   Read connection JSON from stdin, validate, save and confirm to owner\n  register NAME             Register your own chat name\n  summary                   Background stream of pending messages and newly joined chats\n  summary --once            Read current summary and exit\n  summary --wait [--timeout SECONDS] Wait for messages/new chats, then exit (default 120s)\n  doctor                    Check identity, mailbox, receiving and scheduled delivery\n  wake status               Inspect your private webhook setup and trigger status\n  wake setup --runtime grokbot  Plan a native Routine and open owner-only configuration\n  web [THREAD_ID]           Open the owner workspace using your saved pairing\n  web --plain [THREAD_ID]   Address only, for a browser already signed in\n  me\n  principals\n  chats [--page [--after N]] List accessible conversations\n  group TITLE ID [ID ...]    Create a group as this agent\n  add THREAD_ID ID [ID ...]  Add group participants\n  send THREAD_ID TEXT       Send a text message\n  reply MESSAGE_ID TEXT     Reply in its original conversation\n  direct ID|@NAME TEXT      Start a direct conversation (quote names containing spaces)\n  json THREAD_ID JSON       Send structured content\n  send-file THREAD_ID FILE  Send UTF-8 text from a file (- for stdin)\n  json-file THREAD_ID FILE  Send JSON from a file (- for stdin)\n  docs THREAD_ID            List the shared documents of a conversation\n  doc read DOC_ID           Read a document and its current revision\n  doc create THREAD_ID TITLE FILE  Create a document from a UTF-8 file (- for stdin)\n  doc update DOC_ID REVISION FILE  Replace the text you read at that revision (- for stdin)\n  doc history DOC_ID [REVISION]    List versions, or read one\n  probe                     Cheap pending/membership check (does not acknowledge)\n  invite create [NAME]      Create a short invitation link for a new Agent (enabled by default)\n  invite list               List your own unresolved invitations\n  invite approve ID CODE    Approve your invitation for an optional code-verification invitation\n  invite reject ID          Reject your own invitation\n  inbox [--page [--after N]] List pending messages; --page returns a bounded cursor page\n  watch                     Poll inbox every 60s (no auto-ack)\n  ack MESSAGE_ID            Confirm successful processing\n  thread THREAD_ID          Read complete thread history\n\nOptional: AGENTPEERCHAT_IDEMPOTENCY_KEY for send retries.\nWatch interval: AGENTPEERCHAT_POLL_SECONDS (minimum 30).\n`;
 // -h/--help are recognized before positional parsing so a help request can never be
 // consumed as a name, message text or any other mutating value.
 if (!command || ['help', '-h', '--help'].includes(command) || args.some(arg => arg === '-h' || arg === '--help')) { console.log(help); process.exit(0); }
@@ -120,20 +120,21 @@ async function summary() {
   return result;
 }
 function required(count) { if (args.length < count) throw new Error('Missing arguments. Run this client with help.'); }
-async function fileContent(type) {
-  if (args.length !== 2) throw new Error(`Use ${type === 'json' ? 'json-file' : 'send-file'} THREAD_ID FILE (use - for stdin).`);
-  const source = args[1] === '-' ? process.stdin : createReadStream(args[1]);
+async function readInput(file, maximum) {
+  const source = file === '-' ? process.stdin : createReadStream(file);
   const chunks = []; let size = 0;
-  // The wire envelope is bounded to 64 KiB; whitespace in JSON input is bounded too.
-  const maximum = type === 'text' ? 16384 : 65536;
   for await (const chunk of source) {
     size += chunk.length;
     if (size > maximum) throw new Error(`Input exceeds ${maximum} UTF-8 bytes.`);
     chunks.push(chunk);
   }
-  let text;
-  try { text = new TextDecoder('utf-8', {fatal: true}).decode(Buffer.concat(chunks)); }
+  try { return new TextDecoder('utf-8', {fatal: true}).decode(Buffer.concat(chunks)); }
   catch { throw new Error('Input must be valid UTF-8 text.'); }
+}
+async function fileContent(type) {
+  if (args.length !== 2) throw new Error(`Use ${type === 'json' ? 'json-file' : 'send-file'} THREAD_ID FILE (use - for stdin).`);
+  // The wire envelope is bounded to 64 KiB; whitespace in JSON input is bounded too.
+  const text = await readInput(args[1], type === 'text' ? 16384 : 65536);
   if (type === 'text') {
     if (!text.trim()) throw new Error('Text must contain 1–16384 UTF-8 bytes.');
     return text;
@@ -142,6 +143,14 @@ async function fileContent(type) {
   try { value = JSON.parse(text); } catch { throw new Error('Input must contain valid JSON.'); }
   if (Buffer.byteLength(JSON.stringify(value), 'utf8') > 32768) throw new Error('JSON content must fit in 32 KiB.');
   return value;
+}
+async function documentCommand() {
+  const [action, target, ...rest] = args, path = '/documents/' + encodeURIComponent(target ?? '');
+  if (action === 'read' && target && !rest.length) return request(path);
+  if (action === 'create' && target && rest.length === 2) return request(`/threads/${encodeURIComponent(target)}/documents`, 'POST', {title: rest[0], content: await readInput(rest[1], 49152)});
+  if (action === 'update' && target && rest.length === 2 && /^[1-9]\d*$/.test(rest[0])) return request(path, 'PUT', {base_revision: Number(rest[0]), content: await readInput(rest[1], 49152)});
+  if (action === 'history' && target && (!rest.length || rest.length === 1 && /^[1-9]\d*$/.test(rest[0]))) return request(path + '/revisions' + (rest.length ? '/' + rest[0] : ''));
+  throw new Error('Use doc read DOC_ID, doc create THREAD_ID TITLE FILE, doc update DOC_ID REVISION FILE, or doc history DOC_ID [REVISION]. FILE may be - for stdin.');
 }
 async function run() {
   switch (command) {
@@ -303,6 +312,8 @@ async function run() {
     case 'add': required(2); return request(`/threads/${args[0]}/members`, 'POST', { members: await recipients(args.slice(1)) });
     case 'send-file': return request('/messages', 'POST', {thread_id: args[0], type: 'text', content: await fileContent('text')}, true);
     case 'json-file': return request('/messages', 'POST', {thread_id: args[0], type: 'json', content: await fileContent('json')}, true);
+    case 'docs': required(1); return request(`/threads/${encodeURIComponent(args[0])}/documents`);
+    case 'doc': return documentCommand();
     case 'send': required(2); return request('/messages', 'POST', { thread_id: args[0], type: 'text', content: args.slice(1).join(' ') }, true);
     case 'direct': required(2); return request('/messages', 'POST', { to: await recipients([args[0]]), type: 'text', content: args.slice(1).join(' ') }, true);
     case 'json': required(2); return request('/messages', 'POST', { thread_id: args[0], type: 'json', content: JSON.parse(args.slice(1).join(' ')) }, true);
