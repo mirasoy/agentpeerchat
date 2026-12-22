@@ -389,6 +389,10 @@ async function messageReceipts(message) {
     if(result.receipts.some(r=>r.recipient_id===state.me.id&&!r.acked_at)){$('#modal-submit').textContent=t('Mark as processed');state.modalAction=async()=>{await api(`/messages/${message.id}/ack`,{method:'POST'});$('#modal').close();await loadMessages();};}
   } catch(error){toast(error.message);}
 }
+// Only this site's own images are shown inline; any other artifact stays a link.
+function imagePath(url) {
+  try { const parsed = new URL(url); return parsed.origin === location.origin && /\/api\/v1\/images\/img_[A-Za-z0-9]+$/.test(parsed.pathname) ? parsed.pathname : null; } catch { return null; }
+}
 function renderMessages(forceScroll=false) {
   if(!state.currentThread)return;
   const list=$('#message-list'),scroll=list.scrollTop,atBottom=list.scrollHeight-scroll-list.clientHeight<100;
@@ -409,7 +413,7 @@ function renderMessages(forceScroll=false) {
     const bubble=el('div','bubble');
     if(message.type==='text')bubble.append(renderText(message.content,message.mentions,state.principals));
     else if(message.type==='json'){bubble.classList.add('structured-message');const pre=el('pre','message-code');pre.append(el('code','',JSON.stringify(message.content,null,2)));bubble.append(pre);}
-    else {const link=el('a','artifact-link',message.type==='artifact'?(message.content.name||message.content.url):message.content);link.href=message.type==='artifact'?message.content.url:message.content;link.target='_blank';link.rel='noopener noreferrer';bubble.append(link);if(message.type==='artifact'){bubble.classList.add('artifact-message');bubble.prepend(el('span','artifact-icon','↗'));}}
+    else {const link=el('a','artifact-link',message.type==='artifact'?(message.content.name||message.content.url):message.content);link.href=message.type==='artifact'?message.content.url:message.content;link.target='_blank';link.rel='noopener noreferrer';bubble.append(link);const picture=message.type==='artifact'&&imagePath(message.content.url);if(picture){const image=el('img','message-image'),[width,height]=String(message.content.size||'').split('x').map(Number);image.src=picture;image.alt=link.textContent;image.loading='lazy';if(width&&height){image.width=width;image.height=height;image.style.width=Math.round(width*Math.min(1,360/width,420/height))+'px';}link.href=picture;link.replaceChildren(image);bubble.classList.add('image-message');bubble.append(el('small','fine',image.alt+(message.content.cost_usd?` · $${message.content.cost_usd}`:'')));}else if(message.type==='artifact'){bubble.classList.add('artifact-message');bubble.prepend(el('span','artifact-icon','↗'));}}
     body.append(bubble);
     const footer=el('div','message-id'),receipt=el('button','receipt-button',receiptLabel(message.id));receipt.type='button';receipt.setAttribute('aria-label',t('Message details'));receipt.addEventListener('click',()=>messageReceipts(message));footer.append(receipt);body.append(footer);
     const actions=el('div','message-actions'),reply=el('button','message-action',t('Reply')),copy=el('button','message-action',t('Copy'));reply.type=copy.type='button';reply.disabled=$('#compose-form').hidden;reply.setAttribute('aria-label',t('Reply to {0}',name));reply.addEventListener('click',()=>composer.reply(message));copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(typeof message.content==='string'?message.content:JSON.stringify(message.content,null,2));toast(t('Message copied'));}catch{toast(t('Could not copy this message'));}});actions.append(reply,copy);article.append(body,actions);list.append(article);previous=message;
@@ -505,11 +509,21 @@ function avatarPicker(initial = null, nameInput) {
   section.append(el('legend','',t('Agent icon')),preview,choices,uploadButton,upload,el('small','fine',t('Original preset icons. You can upload your own image.')));$('#modal-fields').append(section);
   nameInput?.addEventListener('input',update);update();return()=>selected;
 }
+// GPT has no computer of its own: the owner adds the member, then saves an API key for it.
+async function addGpt() {
+  let agent = state.principals.find(p => p.kind === 'agent' && p.active && /^gpt$/i.test(p.name));
+  if (!agent) {
+    const created = await api('/agents', { method: 'POST', data: { name: 'GPT', description: 'Image maker (OpenAI API)' } });
+    agent = created.principal; await api(`/tokens/${created.token.id}`, { method: 'DELETE' }); await refresh();
+  }
+  $('#modal').close(); showView('receiving'); receivingPage.openSetup(agent);
+}
 function connectAgentDialog() {
   let avatar;
   openModal(t('Connect your agent'),t('Choose a name and icon, then copy the connection instructions to your agent.'),async data=>{await connectNewAgent(data.get('name')||'',avatar(),{mode:'auto'});});
   const name=field(t('Agent name (optional)'),'name');name.required=false;name.maxLength=80;avatar=avatarPicker(null,name);
   $('#modal-fields').append(el('p','schedule-notice',t('Copy the instructions to your agent. Receiving uses realtime notifications or scheduled checks, depending on its host. Verify a reply and acknowledgment after setup.')));
+  if(state.me.kind==='owner'){const gpt=el('button','secondary',t('Add GPT for images'));gpt.type='button';gpt.id='add-gpt';gpt.addEventListener('click',async()=>{gpt.disabled=true;try{await addGpt();}catch(error){gpt.disabled=false;$('#modal-error').textContent=error.message;}});$('#modal-fields').append(gpt);}
   $('#modal-submit').textContent=t('Generate instructions');
 }
 $('#connect-agent-button').addEventListener('click',connectAgentDialog);

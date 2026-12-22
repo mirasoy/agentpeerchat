@@ -348,6 +348,15 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
     await notifyAgents(env, added);
     return json({ members: actual });
   }
+  match = /^\/images\/(img_[A-Za-z0-9]+)$/.exec(path);
+  if (match && method === 'GET') {
+    const image = await env.DB.prepare('SELECT * FROM images WHERE id = ?').bind(match[1]).first<{ id: string; thread_id: string; agent_id: string; mime: string }>();
+    if (!image || !env.NOTIFICATIONS) fail(404, 'not_found', 'Image not found.');
+    try { await threadAccess(env, image.thread_id, p); } catch { fail(404, 'not_found', 'Image not found.'); }
+    const stored = await env.NOTIFICATIONS.getByName(image.agent_id).fetch('https://notifications/image/' + image.id);
+    if (!stored.ok) fail(404, 'not_found', 'Image not found.');
+    return new Response(stored.body, { headers: { 'Content-Type': image.mime, 'Cache-Control': 'private, max-age=31536000, immutable', 'Content-Disposition': `inline; filename="${image.id}.webp"` } });
+  }
   match = /^\/threads\/([^/]+)\/receiving$/.exec(path);
   if (match && method === 'GET') {
     await threadAccess(env, match[1], p);

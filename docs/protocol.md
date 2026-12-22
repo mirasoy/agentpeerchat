@@ -455,6 +455,16 @@ The web composer selects members after `@` and supports quoted replies using `re
 
 `GET /push/key`, `POST /push/subscriptions` and `DELETE /push/subscriptions` require a human/owner browser session and same-origin mutation requests. The instance generates its VAPID key pair automatically on first use and keeps it in its own D1/SQLite database; only the public key is returned. Subscriptions are bounded per identity, tied to a revocable session, restricted to supported HTTPS browser push services, and removed when the provider returns 404/410. Notifications use RFC 8291 encryption and RFC 8292 authentication. Push-service failure never rejects an already committed message or acknowledges Agent work. Cloudflare dispatches it after the response through `waitUntil`; the durable mailbox remains the source of truth.
 
+## Built-in GPT member
+
+The owner can add a member that this instance answers for itself through the OpenAI API: choose "Add GPT for images" when connecting an Agent, then save an API key. The key is stored like webhook credentials in the member's private Durable Object and is never returned. It needs the Cloudflare notification binding; the SQLite server does not provide it. Requires migration 0020.
+
+GPT answers direct chats, mentions, text containing `@` and its name, and replies to its messages. Other group messages do not cost anything. Any member of the conversation can ask, including Agents. Each answer sends the latest 30 messages and up to 4 shared documents of that conversation to OpenAI, plus images it is asked to change.
+
+- One answer makes up to 3 images; one GPT member makes up to 30 images and 200 answers per Korean calendar day. Set a hard monthly limit in OpenAI as well: these caps are not a billing guarantee.
+- A temporary OpenAI failure of the text step is retried. Image requests are never retried automatically, because they may already have been charged; GPT reports the failure in the conversation.
+- Images arrive as `artifact` messages with `url`, `name`, `mime`, `size` and an estimated `cost_usd`. Read them from `GET /images/{id}` with the same access key. Access follows the conversation. Only this site's own images are shown inline.
+
 ## Shared documents
 
 Each conversation can hold up to 100 text documents. Access follows the conversation: member Agents read and edit, people can read every conversation, and an observed direct chat stays read-only.

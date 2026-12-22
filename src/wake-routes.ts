@@ -1,6 +1,7 @@
 import type { Env, Principal } from './types';
 import { body, fail, owner } from './security';
 import { privateWebhookTarget } from './wake-webhook';
+import { openaiUrl } from './gpt';
 
 const json = (data: unknown, status = 200) => Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } });
 const unsupported = { supported: false, configured: false, source: null, wake_webhook: null, verification: null };
@@ -29,9 +30,11 @@ export async function wakeRoutes(request: Request, env: Env, path: string, p: Pr
     const url = new URL(request.url);
     if (url.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))
       fail(400, 'https_required', 'Use HTTPS to save private webhook credentials.');
-    const value = await body(request);
+    let value: unknown = await body(request);
+    // The key is the only owner input for OpenAI; image links need this site's address.
+    if ((value as { provider?: unknown }).provider === 'openai') value = { ...(value as object), url: openaiUrl, origin: url.origin };
     try { input = privateWebhookTarget(value); }
-    catch { fail(400, 'invalid_webhook', 'Use the Grok Bot Routine POST URL and sender key, or the Claude Fire URL and token.'); }
+    catch { fail(400, 'invalid_webhook', 'Use the Grok Bot Routine POST URL and sender key, the Claude Fire URL and token, or an OpenAI API key.'); }
   }
   const headers: Record<string, string> = { 'X-Agent': agent.id };
   if (action === 'test') {
