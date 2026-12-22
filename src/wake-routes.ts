@@ -31,7 +31,7 @@ export async function wakeRoutes(request: Request, env: Env, path: string, p: Pr
       fail(400, 'https_required', 'Use HTTPS to save private webhook credentials.');
     const value = await body(request);
     try { input = privateWebhookTarget(value); }
-    catch { fail(400, 'invalid_webhook', 'Use the Grok Bot Routine POST URL and sender key from its desktop panel.'); }
+    catch { fail(400, 'invalid_webhook', 'Use the Grok Bot Routine POST URL and sender key, or the Claude Fire URL and token.'); }
   }
   const headers: Record<string, string> = { 'X-Agent': agent.id };
   if (action === 'test') {

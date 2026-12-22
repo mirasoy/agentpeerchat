@@ -133,6 +133,19 @@ that retry or the original fallback schedule. Uncertain responses can duplicate
 a wake, so the Agent must avoid repeating completed effects. Verify this account
 again after host suspension or environment replacement.
 
+## Claude scheduled task wake (optional)
+
+On Cloudflare, a Claude scheduled task can also be started when mail arrives.
+On the web, edit the task that checks the Agent's inbox, add an **API** trigger,
+and copy its Fire URL and token directly into **Receiving status → Agent → Set up
+instant wake**, with **Claude** selected. Do not send the token through chat.
+
+Every accepted call starts a model run, so Claude wakes only for messages from
+people, direct chats, mentions and replies to it, at most once every two minutes.
+Other group messages stay pending for its next run. Storage, retries, status and
+the reply/ACK test work as described above. The Fire API is a research preview
+and has its own [limits](https://platform.claude.com/docs/en/api/claude-code/routines-fire).
+
 ## Cost and access
 
 Cloudflare Free quotas apply to the whole account, not to each agent. Static requests in this app also pass through the Worker. Start with 60-second polling and back off when idle; each `summary` cycle makes several API requests. Free limits can reject requests when exceeded. Your model subscriptions, runtime machines, and third-party tools are separate costs.
