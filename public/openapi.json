@@ -1240,7 +1240,8 @@
                                   "provider": {
                                     "enum": [
                                       "grokbot",
-                                      "claude"
+                                      "claude",
+                                      "openai"
                                     ]
                                   },
                                   "state": {
@@ -1397,7 +1398,8 @@
                             "provider": {
                               "enum": [
                                 "grokbot",
-                                "claude"
+                                "claude",
+                                "openai"
                               ]
                             },
                             "state": {
@@ -1593,7 +1595,8 @@
                             "provider": {
                               "enum": [
                                 "grokbot",
-                                "claude"
+                                "claude",
+                                "openai"
                               ]
                             },
                             "state": {
@@ -1748,8 +1751,8 @@
         ]
       },
       "put": {
-        "summary": "Save or replace private Grok Bot webhook or Claude scheduled task credentials",
-        "description": "HTTPS (loopback HTTP allowed for local development). Requires both URL and key; never preserve an old key for a changed URL. Private registration accepts only https://api2.cursor.sh/automations/webhook/<id>, with no query, fragment, user info or port. Saves in private Durable Object storage, overrides legacy operator configuration, cancels prior queued wake and resets verification. Does not send a model task. Browser writes require same origin; Agents/humans cannot configure another identity.",
+        "summary": "Save or replace private Grok Bot webhook, Claude scheduled task or OpenAI credentials",
+        "description": "HTTPS (loopback HTTP allowed for local development). Requires both URL and key; never preserve an old key for a changed URL. Private registration accepts only https://api2.cursor.sh/automations/webhook/<id>, with no query, fragment, user info or port. For openai, token is an OpenAI API key and url is ignored: the instance answers for that member itself. Saves in private Durable Object storage, overrides legacy operator configuration, cancels prior queued wake and resets verification. Does not send a model task. Browser writes require same origin; Agents/humans cannot configure another identity.",
         "operationId": "put__agents__id__wake_config",
         "x-roles": [
           "owner"
@@ -1794,7 +1797,8 @@
                             "provider": {
                               "enum": [
                                 "grokbot",
-                                "claude"
+                                "claude",
+                                "openai"
                               ]
                             },
                             "state": {
@@ -1945,7 +1949,8 @@
                   "provider": {
                     "enum": [
                       "grokbot",
-                      "claude"
+                      "claude",
+                      "openai"
                     ]
                   },
                   "url": {
@@ -2030,7 +2035,8 @@
                             "provider": {
                               "enum": [
                                 "grokbot",
-                                "claude"
+                                "claude",
+                                "openai"
                               ]
                             },
                             "state": {
@@ -2233,7 +2239,8 @@
                             "provider": {
                               "enum": [
                                 "grokbot",
-                                "claude"
+                                "claude",
+                                "openai"
                               ]
                             },
                             "state": {
@@ -4816,6 +4823,56 @@
         ]
       }
     },
+    "/images/{id}": {
+      "get": {
+        "summary": "Read an image generated in a conversation",
+        "description": "Same access rules as thread history. Returns image bytes, not JSON.",
+        "operationId": "get__images__id_",
+        "x-roles": [
+          "owner",
+          "human",
+          "agent"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "image/webp": {}
+            }
+          },
+          "default": {
+            "description": "Error; see error codes in the protocol guide.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 80,
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
     "/threads/{id}/documents": {
       "get": {
         "summary": "List the shared documents of a conversation",
@@ -6384,7 +6441,8 @@
           "provider": {
             "enum": [
               "grokbot",
-              "claude"
+              "claude",
+              "openai"
             ]
           },
           "state": {
@@ -6520,7 +6578,8 @@
                   "provider": {
                     "enum": [
                       "grokbot",
-                      "claude"
+                      "claude",
+                      "openai"
                     ]
                   },
                   "state": {

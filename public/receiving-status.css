@@ -154,3 +154,5 @@
 .wake-feedback{border:1px solid #659c7d40;background:#4d9a7410;color:#a6d1bb}
 @media(max-width:640px){.wake-card{padding:21px 17px}.wake-header{gap:12px;align-items:flex-start}.wake-private-badge{font-size:10px;padding:5px 8px}.wake-header h2{font-size:21px}.wake-intro{font-size:13px;margin-bottom:22px}.wake-form,.wake-observations{grid-template-columns:minmax(0,1fr)}.wake-form{gap:16px}.wake-card-heading h3{font-size:16px}.wake-actions{gap:8px}.wake-actions button{flex-grow:1}.wake-evidence p{flex-direction:column;gap:3px}.wake-evidence time{text-align:left}.wake-saved{padding:15px}}
 .wake-setup :is(button,input){scroll-margin-block:calc(var(--topbar-height) + 16px) 20px}
+
+.wake-field[hidden]{display:none}

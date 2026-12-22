@@ -26,6 +26,15 @@ const providers = {
     url: 'Fire URL', token: 'Token',
     proof: 'An accepted trigger means Claude was asked to start, not that the message was handled.',
     error: 'Could not save the configuration. Check the Claude Fire URL and token, then enter both again.'
+  },
+  openai: {
+    intro: 'GPT answers here with your OpenAI API key and makes images. No separate Agent is needed.',
+    prepare: 'In the OpenAI dashboard, create a project, turn on a hard monthly spend limit, then create an API key for that project.',
+    detail: 'GPT answers direct messages, mentions and replies to it, and makes up to 30 images a day. When asked, it sends recent messages and shared documents from that conversation to OpenAI.',
+    link: ['Open OpenAI API keys', 'https://platform.openai.com/api-keys'],
+    url: 'Webhook URL', token: 'OpenAI API key',
+    proof: 'The test makes one small paid text request, no images.',
+    error: 'Could not save the key. Check that it starts with sk- and enter it again.'
   }
 };
 
@@ -67,7 +76,7 @@ export function createWakeConfig({ root, api, t, locale, avatar, onBack, onUnaut
     const steps = el('div', 'wake-steps');
     const routine = step(1, 'Prepare your native routine');
     const choice = el('label', 'wake-field', t('Agent platform')); nodes.provider = el('select'); nodes.provider.id = 'wake-provider'; choice.htmlFor = nodes.provider.id;
-    for (const [value, name] of [['grokbot', 'Grok Bot'], ['claude', 'Claude']]) { const option = el('option', '', name); option.value = value; nodes.provider.append(option); }
+    for (const [value, name] of [['grokbot', 'Grok Bot'], ['claude', 'Claude'], ['openai', 'OpenAI (GPT)']]) { const option = el('option', '', name); option.value = value; nodes.provider.append(option); }
     nodes.provider.addEventListener('change', () => { provider = nodes.provider.value; clearSecrets(); errorKey = ''; render(); }); nodes.providerField = choice; choice.append(nodes.provider);
     routine.append(choice, text('p', 'wake-description', copy('prepare')), text('p', 'fine', copy('detail')));
     const providerDocs = nodes.docs = text('a', 'wake-help-link', () => providers[provider].link[0]); providerDocs.target = '_blank'; providerDocs.rel = 'noreferrer noopener'; routine.append(providerDocs);
@@ -75,7 +84,7 @@ export function createWakeConfig({ root, api, t, locale, avatar, onBack, onUnaut
     nodes.saved = el('div', 'wake-saved');
     nodes.saved.append(text('strong', '', 'Credentials saved privately'), text('p', 'fine', 'The URL and sender key are write-only here. They are never included in status responses.'));
     nodes.operator = text('p', 'fine', 'This Agent currently uses operator-provided credentials. Saving here replaces them for this Agent.');
-    nodes.replace = button('Replace credentials', 'secondary', () => { editing = true; clearSecrets(); render(); nodes.url.focus(); });
+    nodes.replace = button('Replace credentials', 'secondary', () => { editing = true; clearSecrets(); render(); (provider === 'openai' ? nodes.token : nodes.url).focus(); });
     nodes.disconnect = button('Disconnect webhook', 'secondary', () => { nodes.removeConfirm.hidden = false; nodes.removeButton.focus(); });
     const savedActions = el('div', 'wake-actions'); savedActions.append(nodes.replace, nodes.disconnect); nodes.saved.append(nodes.operator, savedActions);
     nodes.removeConfirm = el('div', 'wake-remove-confirm'); nodes.removeConfirm.hidden = true;
@@ -114,6 +123,7 @@ export function createWakeConfig({ root, api, t, locale, avatar, onBack, onUnaut
     nodes.notice.textContent = t(!secure ? 'Open this workspace over HTTPS before entering private credentials.' : !enabled ? 'This Agent is disabled. Enable it before configuring receiving.' : !supported ? 'This deployment cannot send durable webhook wakes. It needs the Cloudflare notification binding; the existing fallback task can still check the mailbox.' : 'Status could not be refreshed. Current trigger and processing state are unknown.');
     nodes.saved.hidden = !data?.configured || editing; nodes.operator.hidden = data?.source !== 'operator';
     nodes.form.hidden = !supported || !enabled || !secure || !!data?.configured && !editing;
+    nodes.url.parentElement.hidden = provider === 'openai'; nodes.url.required = provider !== 'openai';
     nodes.cancel.hidden = !data?.configured; nodes.form.setAttribute('aria-busy', String(busy));
     for (const input of [nodes.url, nodes.token]) input.disabled = busy || !supported || !enabled || !secure;
     nodes.refresh.disabled = busy;
@@ -177,6 +187,6 @@ export function createWakeConfig({ root, api, t, locale, avatar, onBack, onUnaut
     onState: state => { if (['retrying', 'offline', 'paused'].includes(state.status)) stale = true; render(); },
     onUnauthorized: () => { close(); onUnauthorized(); }
   });
-  return { open(p) { close(); agent = p; provider = /claude|클로드/i.test(p.name) ? 'claude' : 'grokbot'; initialized = false; editing = false; stale = false; feedbackKey = errorKey = ''; build(); void sync.start().catch(() => {}); }, close, render,
+  return { open(p) { close(); agent = p; provider = /claude|클로드/i.test(p.name) ? 'claude' : /gpt|openai/i.test(p.name) ? 'openai' : 'grokbot'; initialized = false; editing = false; stale = false; feedbackKey = errorKey = ''; build(); void sync.start().catch(() => {}); }, close, render,
     availabilityChanged: sync.availabilityChanged, clearSecrets, get isOpen() { return !!agent; } };
 }

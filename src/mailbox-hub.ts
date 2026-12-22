@@ -4,6 +4,7 @@ import { validStreamKey, validBrowserKey } from './realtime';
 import { notificationSnapshot } from './receiving';
 import { WakeWebhook } from './wake-webhook';
 import { WakeVerification } from './wake-verification';
+import { imageKey } from './gpt';
 
 // One notification coordinator per principal. All durable messages remain in D1.
 export class MailboxHub extends DurableObject<Env> {
@@ -47,6 +48,11 @@ export class MailboxHub extends DurableObject<Env> {
       });
       this.mutations = work.catch(() => {});
       try { return await work; } catch { return new Response(null, { status: 503 }); }
+    }
+    // Internal binding only; the public route checks conversation access first.
+    if (path.startsWith('/image/') && request.method === 'GET') {
+      const bytes = await this.ctx.storage.get<ArrayBuffer>(imageKey(path.slice('/image/'.length)));
+      return new Response(bytes ?? null, { status: bytes ? 200 : 404 });
     }
     if (path === '/wake' && request.method === 'POST') {
       if (!principal) return new Response(null, { status: 400 });

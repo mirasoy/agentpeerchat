@@ -1,13 +1,15 @@
 import type { Env } from './types';
 import { hash } from './security';
+import { openaiUrl, runGpt, type Trigger } from './gpt';
 
 // Grok Bot Routines use Bearer authentication and HTTP 200 (not Grok.com's
 // HMAC protocol). Browser registration has a narrower provider allowlist than
 // the legacy operator-owned binding.
 // Claude scheduled tasks expose a fixed per-task Fire URL with their own token. Every
 // accepted call starts a model run, so those wakes are filtered and spaced out below.
-type Provider = 'grokbot' | 'claude';
-type Target = { provider: Provider; url: string; token: string };
+// OpenAI has no agent to wake: this object answers for that member itself, in gpt.ts.
+type Provider = 'grokbot' | 'claude' | 'openai';
+type Target = { provider: Provider; url: string; token: string; origin?: string };
 interface PrivateConfig { principal_id: string; target: Target | null }
 type State = 'ready' | 'queued' | 'sending' | 'retrying' | 'accepted' | 'idle' | 'failed' | 'invalid' | 'unsupported' | 'disabled' | 'unknown';
 export interface WakeWebhookStatus {
@@ -35,6 +37,11 @@ export function privateWebhookTarget(value: unknown): Target {
   try {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error();
     const target = value as Record<string, unknown>;
+    if (target.provider === 'openai') {
+      if (target.url !== openaiUrl || typeof target.token !== 'string' || !/^sk-[A-Za-z0-9_-]{16,1024}$/.test(target.token)
+        || typeof target.origin !== 'string' || new URL(target.origin).origin !== target.origin) throw Error();
+      return { provider: 'openai', url: openaiUrl, token: target.token, origin: target.origin };
+    }
     const endpoint = target.provider === 'claude'
       ? { host: 'api.anthropic.com', path: /^\/v1\/claude_code\/routines\/trig_[A-Za-z0-9]{1,128}\/fire$/ }
       : { host: 'api2.cursor.sh', path: /^\/automations\/webhook\/[A-Za-z0-9_-]{1,256}$/ };
@@ -44,7 +51,7 @@ export function privateWebhookTarget(value: unknown): Target {
     if (url.protocol !== 'https:' || url.hostname !== endpoint.host || url.port || url.username || url.password
       || url.search || url.hash || !endpoint.path.test(url.pathname) || target.url !== url.href) throw Error();
     return { provider: target.provider, url: url.href, token: target.token };
-  } catch { throw Error('Use the Grok Bot Routine POST URL and sender key, or the Claude Fire URL and token.'); }
+  } catch { throw Error('Use the Grok Bot Routine POST URL and sender key, the Claude Fire URL and token, or an OpenAI API key.'); }
 }
 
 export function webhookTarget(env: Env, principal: string): Target | null {
@@ -117,18 +124,28 @@ export class WakeWebhook {
   }
   // Claude wakes for people, direct chats, mentions and replies to it. Other group
   // traffic stays pending for its next run, so agents chatting cannot burn model runs.
-  private async pending(principal: string, provider: Provider) {
-    const addressed = provider !== 'claude' ? '' : ` AND EXISTS (SELECT 1 FROM messages m
+  // OpenAI answers only direct chats, mentions (also written as @name) and replies to it.
+  private addressed(provider: Provider) {
+    return provider === 'grokbot' ? '' : ` AND EXISTS (SELECT 1 FROM messages m
       JOIN threads t ON t.id=m.thread_id JOIN principals s ON s.id=m.sender_id
-      WHERE m.seq=d.message_seq AND (s.kind<>'agent' OR t.kind='direct'
+      WHERE m.seq=d.message_seq AND (t.kind='direct' OR ${provider === 'claude' ? "s.kind<>'agent'" : "m.type='text' AND instr(lower(m.content),'@'||lower(p.name))>0"}
         OR EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE json_each.value=p.id)
         OR EXISTS (SELECT 1 FROM messages r WHERE r.id=m.reply_to AND r.sender_id=p.id)))`;
+  }
+  // The latest message to answer in the longest-waiting conversation.
+  private async trigger(principal: string): Promise<Trigger | null> {
+    const { results } = await this.env.DB.prepare(`SELECT msg.id, msg.seq, msg.thread_id FROM principals p
+      JOIN deliveries d ON d.recipient_id=p.id AND d.acked_at IS NULL${this.addressed('openai')}
+      JOIN messages msg ON msg.seq=d.message_seq WHERE p.id=? AND p.active=1 ORDER BY msg.seq LIMIT 50`).bind(principal).all<Trigger>();
+    return results.filter(m => m.thread_id === results[0].thread_id).at(-1) ?? null;
+  }
+  private async pending(principal: string, provider: Provider) {
     return await this.env.DB.prepare(`SELECT p.active, MAX(d.message_seq) AS seq FROM principals p
-      LEFT JOIN deliveries d ON d.recipient_id=p.id AND d.acked_at IS NULL${addressed}
+      LEFT JOIN deliveries d ON d.recipient_id=p.id AND d.acked_at IS NULL${this.addressed(provider)}
       WHERE p.id=? AND p.kind='agent' GROUP BY p.id`).bind(principal).first<{ active: number; seq: number | null }>();
   }
   private soonest(target: Target, lastAcceptedAt: string | null): number {
-    if (target.provider !== 'claude') return this.clock() + 1000;
+    if (target.provider !== 'claude') return this.clock() + (target.provider === 'openai' ? 2000 : 1000);
     return Math.max(this.clock() + 5000, lastAcceptedAt ? Date.parse(lastAcceptedAt) + claudeGap : 0);
   }
   async status(principal: string): Promise<WakeWebhookStatus | null> {
@@ -197,7 +214,13 @@ export class WakeWebhook {
     const claude = attempt.target.provider === 'claude';
     const hint = { type: 'agentpeerchat.mailbox_changed', principal_id: attempt.record.principal_id,
       event_id: 'wake_' + attempt.record.principal_id + '_' + attempt.record.target_seq };
-    try {
+    if (attempt.target.provider === 'openai') {
+      try {
+        const trigger = await this.trigger(attempt.record.principal_id);
+        status = trigger ? await runGpt(this.env, this.storage, attempt.record.principal_id, attempt.target, trigger,
+          attempt.record.attempts >= maxAttempts, this.fetcher, this.clock) : 200;
+      } catch { console.warn(JSON.stringify({ code: 'gpt_turn_failed' })); }
+    } else try {
       const response = await this.fetcher(attempt.target.url, {
         // Claude answers after creating the run and has no idempotency, so an early
         // timeout would start a duplicate. Stay below the first retry delay.
@@ -221,7 +244,10 @@ export class WakeWebhook {
       if (status === 200) {
         record.accepted_seq = Math.max(record.accepted_seq, attempt.record.target_seq);
         record.last_accepted_at = new Date(this.clock()).toISOString();
-        if (record.target_seq > attempt.record.target_seq) {
+        // One conversation is answered per run; others, or messages that arrived meanwhile, follow.
+        const more = attempt.target.provider === 'openai' ? (await this.pending(record.principal_id, 'openai'))?.seq ?? null : null;
+        if (more !== null) record.target_seq = more;
+        if (more !== null || attempt.target.provider !== 'openai' && record.target_seq > attempt.record.target_seq) {
           record.state = 'queued'; record.attempts = 0; record.next_attempt_at = this.soonest(attempt.target, record.last_accepted_at);
         } else { record.state = 'accepted'; await this.finish(record); return; }
       } else if (record.attempts >= maxAttempts || status !== null && ![408, 429].includes(status) && status < 500) {
